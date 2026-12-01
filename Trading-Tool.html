@@ -1843,14 +1843,6 @@ function renderCheckStage(t){
     });
     b2.appendChild(lvl);
 
-    /* how the entry will be taken — carried into the Plan as the preselected entry trigger */
-    const emWrap = document.createElement('div'); emWrap.style.marginTop='16px';
-    emWrap.appendChild(Object.assign(document.createElement('div'),{className:'sub-label',textContent:'How do you plan to enter?'}));
-    choiceRow(emWrap, [{v:'limit',label:'Limit order'},{v:'pa',label:'Price action'}], c.entryMode, v=>{ c.entryMode=v; persist(); }, false);
-    if(c.entryMode==='pa'){
-      emWrap.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',style:'margin-top:10px;',textContent:'You get a short double check in the Plan before you jump in.'}));
-    }
-    b2.appendChild(emWrap);
 
     /* 2 — look left */
     b2 = qBlock('Look left on the chart. Is the market…', null, body);
@@ -2132,6 +2124,13 @@ function renderCheckStage(t){
     choiceRow(failRow, FAILED_PATTERN_OPTIONS.map(p=>({v:p,label:p})), t.failedPatternType, v=>{ t.failedPatternType=v; persist(); }, false);
     failGroup.appendChild(failRow);
   }
+
+  /* how the entry will be taken — carried into the Plan as the preselected entry trigger */
+  const emGroup = subGroup(headPanel, 'Planned entry — how do you plan to go in?', true);
+  const emRow = document.createElement('div');
+  choiceRow(emRow, [{v:'limit',label:'Limit order'},{v:'pa',label:'Price action'}], c.entryMode, v=>{ c.entryMode=(c.entryMode===v?null:v); persist(); }, false);
+  emGroup.appendChild(emRow);
+  if(c.entryMode==='pa') emGroup.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',style:'margin-top:10px;',textContent:'You get a short double check in the Plan before you jump in.'}));
 
   const outer = document.createElement('div');
   outer.appendChild(headPanel);
@@ -4072,7 +4071,7 @@ async function markTradeMissed(t){
     asset:t.asset, dir:t.dir, bias:t.bias||null,
     patterns:(patternsOf(t)||[]).slice(),
     where:((t.check && t.check.whereTags) || []).slice(),
-    plan:{ entry:t.plan.entry||(t.check&&t.check.entryLevel)||'', stop:t.plan.stop||'', target:t.plan.target||'', entryPA:t.plan.entryPA||'', entryNote:t.plan.entryNote||'' },
+    plan:{ entry:t.plan.entry||(t.check&&t.check.entryLevel)||'', stop:t.plan.stop||'', target:t.plan.target||'', entryPA:t.plan.entryPA||'', entryNote:t.plan.entryNote||'', entryMode:(t.check&&t.check.entryMode)||'', paChecks:(t.plan.paChecks||[]).slice() },
     reason:null, reasonNote:'', outcome:null, potentialR:'', eval:{ verdict:null, note:'' }
   };
   m.updatedAt = Date.now();
@@ -4151,6 +4150,25 @@ function renderMissed(){
   const sc = document.createElement('div'); sc.style.overflowX='auto'; sc.appendChild(tbl); rp.appendChild(sc);
   c.appendChild(rp);
 
+  /* journal-style overview — click a row to open its card */
+  const ov = document.createElement('div'); ov.className='panel'; ov.style.marginTop='14px';
+  ov.innerHTML = '<div class="panel-label">Overview</div>';
+  const ot = document.createElement('table'); ot.className='rv-table'; ot.style.marginTop='8px';
+  ot.innerHTML = '<thead><tr><th>Date</th><th>Asset</th><th>Dir</th><th>Setup</th><th>Reason</th><th>Outcome</th><th class="rv-r">Potential R</th></tr></thead>';
+  const otb = document.createElement('tbody');
+  [...missedEntries].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).forEach(m=>{
+    const rr = missedNum(m.potentialR);
+    const rl = (MISSED_REASONS.find(x=>x.v===m.reason)||{}).label || '—';
+    const ol = (MISSED_OUTCOMES.find(x=>x.v===m.outcome)||{}).label || '—';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td class="nowrap">${escapeHtml(fmtDateTime(m.createdAt)||'')}</td><td>${escapeHtml(m.asset||'')}</td><td>${m.dir==='long'?'Long':'Short'}</td><td>${escapeHtml((m.patterns||[]).join(', ')||'—')}</td><td>${escapeHtml(rl)}</td><td>${escapeHtml(ol)}</td><td class="rv-r ${rr>0?'pos':(rr<0?'neg':'')}">${rr==null?'—':((rr>0?'+':'')+rr.toFixed(2)+'R')}</td>`;
+    tr.addEventListener('click', ()=>{ missedOpenIds.add(m.id); renderMissed(); const el=document.querySelector('[data-missed-id="'+m.id+'"]'); if(el) el.scrollIntoView({block:'start'}); });
+    otb.appendChild(tr);
+  });
+  ot.appendChild(otb);
+  const osc = document.createElement('div'); osc.style.overflowX='auto'; osc.appendChild(ot); ov.appendChild(osc);
+  c.appendChild(ov);
+
   /* entries */
   [...missedEntries].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).forEach(m=> c.appendChild(missedCardEl(m)));
   if(keepY) window.scrollTo(0, keepY);
@@ -4180,7 +4198,8 @@ function missedCardEl(m){
     <div class="jd-row"><div class="jd-label">Entry</div><div class="jd-value">${escapeHtml(m.plan.entry||'—')}</div></div>
     <div class="jd-row"><div class="jd-label">Stop</div><div class="jd-value">${escapeHtml(m.plan.stop||'—')}</div></div>
     <div class="jd-row"><div class="jd-label">Target</div><div class="jd-value">${escapeHtml(m.plan.target||'—')}</div></div>
-    <div class="jd-row"><div class="jd-label">Entry trigger</div><div class="jd-value">${escapeHtml(m.plan.entryPA||'—')}${m.plan.entryNote?' — '+escapeHtml(m.plan.entryNote):''}</div></div>`;
+    <div class="jd-row"><div class="jd-label">Entry trigger</div><div class="jd-value">${escapeHtml(m.plan.entryPA||'—')}${m.plan.entryNote?' — '+escapeHtml(m.plan.entryNote):''}</div></div>
+    ${m.plan.entryMode?`<div class="jd-row"><div class="jd-label">Planned entry</div><div class="jd-value">${m.plan.entryMode==='pa'?'Price action':'Limit order'}${m.plan.entryMode==='pa'?' — double check '+((m.plan.paChecks||[]).length)+'/3':''}</div></div>`:''}`;
   body.appendChild(plan);
 
   /* why */
@@ -4242,6 +4261,14 @@ function missedCardEl(m){
   box.appendChild(en);
   body.appendChild(box);
 
+  const saveB = document.createElement('button'); saveB.className='btn primary'; saveB.textContent='Save'; saveB.style.cssText='margin-top:16px;margin-right:10px;';
+  saveB.addEventListener('click', async ()=>{
+    saveB.textContent='Saving…'; saveB.disabled = true;
+    const ok = await flushMissed();
+    if(ok){ missedOpenIds.delete(m.id); renderMissed(); showNotice && showNotice('Missed entry saved ✓'); }
+    else { saveB.disabled=false; saveB.textContent='Save'; alert('Could not save right now — it is kept on this device and will be retried automatically.'); }
+  });
+  body.appendChild(saveB);
   const del = document.createElement('button'); del.className='btn'; del.textContent='Delete this entry'; del.style.cssText='margin-top:16px;color:var(--nogo);';
   del.addEventListener('click', ()=>{
     if(!confirm('Delete this missed entry? This can’t be undone.')) return;
