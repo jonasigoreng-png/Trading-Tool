@@ -219,16 +219,29 @@ h1,h2,h3{ font-family:var(--mono); letter-spacing:-0.01em; margin:0; }
   margin-top:9px; padding:9px 11px; background:var(--panel-raised);
   border-left:2px solid #4a5262; border-radius:3px;
 }
+/* look-fors as compact pills — scanned at a glance, not read */
 .facts{
-  list-style:none; margin:12px 0 16px; padding:12px 14px;
-  background:var(--panel-raised); border-left:2px solid var(--accent);
-  border-radius:3px; display:flex; flex-direction:column; gap:8px;
+  list-style:none; margin:2px 0 14px; padding:0;
+  display:flex; flex-wrap:wrap; gap:6px;
 }
 .facts li{
-  font-family:var(--mono); font-size:12.5px; line-height:1.4; color:var(--ink);
-  display:flex; gap:8px; align-items:baseline;
+  font-family:var(--mono); font-size:11.5px; line-height:1.3; color:var(--ink-dim);
+  background:var(--panel-raised); border:1px solid var(--line); border-radius:14px;
+  padding:5px 10px; display:inline-flex; gap:6px; align-items:center;
 }
-.facts li::before{ content:'\2192'; color:var(--accent); flex-shrink:0; font-size:11px; }
+.facts li::before{ content:''; width:5px; height:5px; border-radius:50%; background:var(--accent); flex-shrink:0; }
+/* verdict stays visible while scrolling through the checklist */
+.verdict-strip.sticky{ position:sticky; top:8px; z-index:30; box-shadow:0 6px 18px rgba(0,0,0,.45); }
+/* compact "question ……… [Yes] [No]" rows */
+.mini-row{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:11px 0; border-top:1px solid var(--line-soft); }
+.mini-row:first-of-type{ border-top:none; }
+.mini-row .ml{ font-size:14px; font-weight:600; color:var(--ink); }
+.mini-row .ml small{ display:block; font-family:var(--mono); font-weight:400; font-size:11px; color:var(--ink-faint); margin-top:3px; }
+.mini-row .opt-row{ flex-shrink:0; gap:6px; }
+.mini-row .opt{ padding:7px 12px; }
+.rr-tile{ display:inline-flex; align-items:baseline; gap:8px; font-family:var(--mono); padding:8px 12px; border-radius:6px; background:var(--panel-raised); border:1px solid var(--line); }
+.rr-tile b{ font-size:18px; }
+.hint-pill{ display:inline-block; font-family:var(--mono); font-size:11.5px; color:var(--accent); background:var(--accent-dim); border-radius:12px; padding:4px 10px; }
 .opt-row{ display:flex; gap:10px; flex-wrap:wrap; row-gap:12px; }
 .opt{
   font-family:var(--mono); font-size:12px; padding:8px 13px; border:1px solid var(--line);
@@ -1661,77 +1674,105 @@ function renderJourneyInner(){
    same idea. Used by the Check verdict AND shown again in the Plan.
 --------------------------------------------------------------------- */
 const LIMIT_V = 'Limit order at level';
+const DAY_MAX_LOSS_R = 2;   /* never more than −2R on one day — counting realized R, live risk and the new trade */
 function isSameDay(ms, ref){
   if(!ms) return false;
   const a = new Date(ms), b = new Date(ref);
   return a.getFullYear()===b.getFullYear() && a.getMonth()===b.getMonth() && a.getDate()===b.getDate();
 }
+function numOf(v){ const n = parseFloat(String(v==null?'':v).replace(/\s/g,'').replace('−','-').replace(',','.')); return isNaN(n) ? null : n; }
+/* risk still open on a live trade, in R: 1 = full stop; a stop moved to/through entry = 0 */
+function openRiskR(x){
+  const e = numOf(x.plan && x.plan.entry), s0 = numOf(x.plan && x.plan.stop), s = numOf(effectiveStop(x));
+  if(e==null || s0==null || s==null || e===s0) return 1;
+  const r = (x.dir==='long' ? (e - s) : (s - e)) / Math.abs(e - s0);
+  return Math.max(0, Math.min(1, r));
+}
+function fmtR1(v){ return (v>0?'+':(v<0?'−':''))+Math.abs(v).toFixed(1)+'R'; }
 function todayInfo(t){
   const now = Date.now();
-  const others = trades.filter(x=> x.id!==t.id && stageIndex(x.stage)>=stageIndex('active'));
-  const entered = others.filter(x=> isSameDay(x.activeAt, now));
-  const losses = others.filter(x=> outcomeOf(x)==='loss' && (isSameDay(x.activeAt, now) || isSameDay(x.closeData && x.closeData.closedAtMs, now)));
-  const sameIdea = losses.some(x=> x.asset===t.asset && x.dir===t.dir)
+  /* trades you hid with "Hide forever" are left out of the day math as well */
+  const others = trades.filter(x=> x.id!==t.id && !x.hideFromOthers);
+  const closedToday = others.filter(x=> x.stage==='closed' && isSameDay(x.closeData && x.closeData.closedAtMs, now));
+  const realized = closedToday.reduce((a,x)=>{
+    const r = numOf(x.closeData && x.closeData.rMultiple);
+    return a + (r!=null ? r : (outcomeOf(x)==='loss' ? -1 : 0));
+  }, 0);
+  const live = others.filter(x=> x.stage==='active');
+  const liveRisk = live.reduce((a,x)=> a + openRiskR(x), 0);
+  const losses = closedToday.filter(x=> outcomeOf(x)==='loss').length;
+  const sameIdea = closedToday.some(x=> outcomeOf(x)==='loss' && x.asset===t.asset && x.dir===t.dir)
     || (missedEntries||[]).some(m=> isSameDay(m.createdAt, now) && m.asset===t.asset && m.dir===t.dir);
-  return { count: entered.length, losses: losses.length, sameIdea };
+  const worst = realized - liveRisk - 1;
+  return { realized, liveRisk, liveCount: live.length, closedCount: closedToday.length, losses, sameIdea, worst };
 }
 function aPlusOk(c){ return !!(c && c.aplusExtreme && c.aplusEdge && c.naked==='yes'); }
 function plansLimit(t){
   if(t.plan && t.plan.entryPA) return t.plan.entryPA===LIMIT_V;
   return !!(t.check && t.check.entryMode==='limit');
 }
-/* returns [{lvl:'nogo'|'wait'|'info', msg}] */
+/* returns [{lvl:'nogo'|'wait'|'info', msg}] — kept SHORT, they are read at a glance */
 function ruleFlags(t){
   const out = [], c = t.check || {};
-  if(t.bias==='none') out.push({ lvl:'nogo', msg:'No valid bias → no trade' });
-  if(t.bias!=='none' && c.biasOk==='no') out.push({ lvl:'nogo', msg:'Entry would go against your bias' });
-  if(c.news==='yes') out.push({ lvl:'nogo', msg:'High-impact news within 3h → no new orders' });
-  if(plansLimit(t) && !aPlusOk(c)) out.push({ lvl:'wait', msg:'Limit order but A+ check (Check stage) not complete → no limit. Wait for the better level or a PA trigger (H1 close)' });
+  if(t.bias==='none') out.push({ lvl:'nogo', msg:'No bias → no trade' });
+  if(t.bias!=='none' && c.biasOk==='no') out.push({ lvl:'nogo', msg:'Against your bias' });
+  if(c.news==='yes') out.push({ lvl:'nogo', msg:'News within 3h → no new orders' });
+  if(plansLimit(t) && !aPlusOk(c)) out.push({ lvl:'wait', msg:'Not A+ → no limit, wait for PA (H1 close)' });
   /* day rules only matter for a trade you haven't entered yet */
   if(stageIndex(t.stage) < stageIndex('active')){
     const d = todayInfo(t);
-    if(d.count>=2) out.push({ lvl:'nogo', msg:'Already 2 trades today → done for the day' });
-    else if(d.losses>=2) out.push({ lvl:'nogo', msg:'2 losses today → done for the day' });
-    else if(d.losses>=1 && plansLimit(t)) out.push({ lvl:'nogo', msg:'Loss today → 2nd trade only on a PA trigger, no limit order' });
-    else if(d.losses>=1) out.push({ lvl:'info', msg:'Loss today → this 2nd trade only on a PA trigger' });
-    else if(d.count===1) out.push({ lvl:'info', msg:'This would be your 2nd and last trade today' });
-    if(d.sameIdea) out.push({ lvl:'nogo', msg:'Same idea (asset + direction) already stopped or missed today → no re-entry' });
+    const parts = [];
+    if(d.closedCount) parts.push('closed '+fmtR1(d.realized));
+    if(d.liveCount) parts.push('live '+(d.liveRisk>0.05 ? '−'+d.liveRisk.toFixed(1)+'R' : '0R (stop at entry)'));
+    parts.push('this −1R');
+    const sum = parts.join(' · ');
+    if(d.worst < -DAY_MAX_LOSS_R - 1e-9) out.push({ lvl:'nogo', msg:'2R day limit: worst case '+fmtR1(d.worst)+' ('+sum+')' });
+    else if(d.closedCount || d.liveCount) out.push({ lvl:'info', msg:'2R day limit ✓ worst case '+fmtR1(d.worst)+' ('+sum+')' });
+    if(d.losses>=1 && plansLimit(t)) out.push({ lvl:'nogo', msg:'Loss today → PA trigger only, no limit' });
+    else if(d.losses>=1) out.push({ lvl:'info', msg:'Loss today → PA trigger only' });
+    if(d.sameIdea) out.push({ lvl:'nogo', msg:'Same idea stopped/missed today → no re-entry' });
   }
   return out;
 }
-/* Before the day limit can be trusted, the other trades must be up to date:
-   a planned order may already be filled, a live trade may already be stopped out.
-   Shows every other open trade with a one-click update — only when there is one. */
+/* "✓ Noted" hides a row until you reload / come back later (or until that trade changes stage);
+   "Hide forever" stores a flag on that trade — it never shows here again and is left out of the day math. */
+const ackOthers = new Set();
 function otherTradesPanel(t){
   if(stageIndex(t.stage) >= stageIndex('active')) return null;
-  const list = trades.filter(x=> x.id!==t.id && (
+  const list = trades.filter(x=> x.id!==t.id && !x.hideFromOthers && !ackOthers.has(x.id+':'+x.stage) && (
     x.stage==='planned' || x.stage==='active' ||
     (x.stage==='closed' && !(x.journal && x.journal.logged) && !outcomeOf(x))
   ));
   if(!list.length) return null;
   const p = document.createElement('div'); p.className='panel';
-  p.style.cssText = 'border-color:#5c4a1f;';
-  p.innerHTML = '<div class="panel-label" style="color:var(--wait);margin-bottom:6px;">Check your other trades first</div>'
-    + '<div class="panel-sub" style="margin:0 0 6px;">Your day limit only counts what’s up to date here.</div>';
-  const Q = { planned:'In the Plan — is the order already filled / live?', active:'Live — is it already done (stop or target hit)?', closed:'Closed — outcome not entered yet' };
+  p.style.cssText = 'border-color:#5c4a1f;padding:14px 16px;';
+  p.innerHTML = '<div class="panel-label" style="color:var(--wait);margin-bottom:4px;">Up to date? <span class="sub-hint">your day limit counts these</span></div>';
+  const Q = { planned:['PLAN','Filled yet?'], active:['LIVE','Already done?'], closed:['CLOSED','Outcome missing'] };
   list.forEach(x=>{
-    const row = document.createElement('div'); row.className='fta-item';
-    const when = x.activeAt ? ' · in since '+fmtDateTime(x.activeAt) : '';
-    row.innerHTML = '<div><div style="font-family:var(--mono);font-size:13px;">'+escapeHtml(x.asset)+' · '+(x.dir==='long'?'Long':'Short')+escapeHtml(when)+'</div>'
-      + '<div style="color:var(--ink-dim);font-size:12px;margin-top:3px;">'+Q[x.stage]+'</div></div>';
-    const btns = document.createElement('div'); btns.style.cssText='display:flex;gap:6px;flex-shrink:0;';
-    const mk = (label, fn, primary)=>{ const b=document.createElement('button'); b.className='btn'+(primary?' primary':''); b.style.cssText='padding:7px 11px;font-size:11.5px;'; b.textContent=label; b.addEventListener('click', fn); btns.appendChild(b); };
+    const row = document.createElement('div'); row.className='fta-item'; row.style.padding='9px 0';
+    const [tag, q] = Q[x.stage];
+    row.innerHTML = '<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">'
+      + '<span class="fta-action-badge" style="background:var(--wait-dim);color:var(--wait);">'+tag+'</span>'
+      + '<span style="font-family:var(--mono);font-size:13px;">'+escapeHtml(x.asset)+' '+(x.dir==='long'?'L':'S')+'</span>'
+      + '<span style="color:var(--ink-dim);font-size:12.5px;">'+q+'</span></div>';
+    const btns = document.createElement('div'); btns.style.cssText='display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;';
+    const mk = (label, title, fn, style)=>{ const b=document.createElement('button'); b.className='btn'+(style==='primary'?' primary':''); b.style.cssText='padding:6px 10px;font-size:11.5px;'+(style==='faint'?'color:var(--ink-faint);':''); b.textContent=label; b.title=title; b.addEventListener('click', fn); btns.appendChild(b); };
     if(x.stage==='planned'){
-      mk('Yes, it’s live', ()=>{
+      mk('Live', 'The order got filled — move it to Active', ()=>{
         x.stage='active'; if(!x.activeAt) x.activeAt=Date.now();
         persist(); showNotice(x.asset+' is now Active — fix the entry time there if it was earlier.'); renderJourney();
-      }, true);
+      }, 'primary');
     }
-    mk(x.stage==='planned' ? 'Open' : (x.stage==='active' ? 'Open & close it' : 'Enter outcome'), ()=>{
-      const back = t.id;
+    mk(x.stage==='planned' ? 'Open' : (x.stage==='active' ? 'Close it' : 'Outcome'), 'Open this trade', ()=>{
+      const back = (trades.find(y=>y.id===t.id)||{}).asset;
       openJourney(x.id);
-      showNotice('“← All trades” brings you back — then reopen your '+(trades.find(y=>y.id===back)||{}).asset+' check.');
-    }, x.stage!=='planned');
+      showNotice('“← All trades” brings you back — then reopen your '+(back||'')+' check.');
+    }, x.stage==='planned' ? '' : 'primary');
+    mk('✓', 'Noted — hide until later', ()=>{ ackOthers.add(x.id+':'+x.stage); renderJourney(); }, '');
+    mk('Hide forever', 'Never show this trade here again (also left out of the day limit)', ()=>{
+      if(!confirm('Never show '+x.asset+' here again? It is also left out of your 2R day limit.')) return;
+      x.hideFromOthers = true; persist(); renderJourney();
+    }, 'faint');
     row.appendChild(btns);
     p.appendChild(row);
   });
@@ -1740,13 +1781,14 @@ function otherTradesPanel(t){
 
 function verdictStripEl(cls, text, reasons){
   const strip = document.createElement('div');
-  strip.className = 'verdict-strip ' + cls;
+  strip.className = 'verdict-strip sticky ' + cls;
   strip.style.alignItems = reasons.length ? 'flex-start' : 'center';
-  strip.innerHTML = '<span class="verdict-dot"'+(reasons.length?' style="margin-top:5px;"':'')+'></span><div><div>'+escapeHtml(text)+'</div>'
-    + (reasons.length ? '<div style="font-size:11.5px;line-height:1.55;margin-top:5px;opacity:.9;">'+reasons.map(r=>'→ '+escapeHtml(r)).join('<br>')+'</div>' : '')
+  strip.innerHTML = '<span class="verdict-dot"'+(reasons.length?' style="margin-top:6px;"':'')+'></span><div><div style="font-weight:700;font-size:14px;">'+escapeHtml(text)+'</div>'
+    + (reasons.length ? '<div style="font-size:12px;line-height:1.6;margin-top:4px;">'+reasons.map(r=>({nogo:'✕',wait:'◐',info:'ℹ'})[r.lvl]+'&nbsp; '+escapeHtml(r.msg)).join('<br>')+'</div>' : '')
     + '</div>';
   return strip;
 }
+function sortFlags(flags){ const o={nogo:0,wait:1,info:2}; return [...flags].sort((a,b)=>o[a.lvl]-o[b.lvl]); }
 
 let checkSecOpen = {};
 function renderCheckStage(t){
@@ -1811,15 +1853,34 @@ function renderCheckStage(t){
     return b;
   }
 
+  /* compact "label ……… [chip] [chip]" row; pills (look-fors) can sit under the label */
+  function miniRow(parent, label, small, opts, current, onPick, pills){
+    const r = document.createElement('div'); r.className='mini-row';
+    const l = document.createElement('div'); l.className='ml'; l.style.flex='1'; l.style.minWidth='200px';
+    l.textContent = label;
+    if(small){ const s=document.createElement('small'); s.textContent=small; l.appendChild(s); }
+    if(pills && pills.length){
+      const ul = document.createElement('ul'); ul.className='facts'; ul.style.margin='8px 0 0';
+      pills.forEach(f=>{ const li=document.createElement('li'); li.textContent=f; ul.appendChild(li); });
+      l.appendChild(ul);
+    }
+    r.appendChild(l);
+    choiceRow(r, opts, current, onPick, false);
+    parent.appendChild(r);
+    return r;
+  }
+  function resultLine(parent, ok, okText, badText, badColor){
+    const d = document.createElement('div'); d.style.marginTop='12px';
+    d.innerHTML = '<span class="hint-pill" style="color:var(--'+(ok?'go':(badColor||'wait'))+');background:var(--'+(ok?'go':(badColor||'wait'))+'-dim);">'+escapeHtml(ok?okText:badText)+'</span>';
+    parent.appendChild(d);
+  }
+  const YN = [{v:'yes',label:'Yes'},{v:'no',label:'No'}];
+
   const setupStart = wrap.children.length;
   wrap.appendChild(Object.assign(document.createElement('div'),{className:'section-div',textContent:'Setup & Validity'}));
-  let b = qBlock('Where does the setup happen, and is it valid now?', [
-    'Name the zone/level — no nameable structural reason = skip',
-    'Daily close already happened?',
-    'In-progress thrust at a key extreme only counts if it’s truly extreme'
-  ]);
+  let b = qBlock('Where — and is it valid now?', ['Nameable zone / level','Daily close done','Thrust only if truly extreme']);
   if(!c.whereTags) c.whereTags = c.where ? c.where.split(',').map(s=>s.trim()).filter(Boolean) : [];
-  const locWrap = document.createElement('div'); locWrap.style.cssText='margin-top:18px;';
+  const locWrap = document.createElement('div'); locWrap.style.cssText='margin-top:6px;';
   locWrap.appendChild(Object.assign(document.createElement('div'),{textContent:'Location',className:'sub-label'}));
   const locRow = document.createElement('div');
   multiChipRow(locRow, LOCATION_OPTIONS, c.whereTags, val=>{
@@ -1882,7 +1943,6 @@ function renderCheckStage(t){
     i.addEventListener('input', ()=>{ c[field]=i.value; persist(); });
     parent.appendChild(i);
   }
-  const YN = [{v:'yes',label:'Yes'},{v:'no',label:'No'}];
   const GRADE_NEED = {'1':2,'2':1,'3':0};
   if(!c.gradeConf) c.gradeConf = [];
   /* the three Fib levels (and legacy 'Fibonacci') count as ONE confluence factor */
@@ -1893,7 +1953,7 @@ function renderCheckStage(t){
   const sumParts = [];
   if(c.targetTF) sumParts.push(({bias:'Target: bias TF',h1:'Target: H1',preempt:'Pre-empting'+((c.preemptTags&&c.preemptTags.length)?' '+c.preemptTags.join('/'):'')})[c.targetTF]);
   if(c.levelRating) sumParts.push('Grade '+c.levelRating);
-  if(c.naked) sumParts.push(c.naked==='yes'?'naked ✓':'not naked');
+  sumParts.push(aPlusOk(c) ? 'A+ ✓' : (c.naked==='yes' ? 'naked' : 'not A+'));
   if(c.entryMode) sumParts.push(c.entryMode==='pa'?'enter on PA':'limit order');
   wrap.appendChild(Object.assign(document.createElement('div'),{className:'section-div',textContent: noBias ? 'Grade the H1 Level' : 'Grade the Level'}));
   collSection('playbook', 'Level & Target', sumParts.join(' · ') || 'click to open', body=>{
@@ -1901,11 +1961,7 @@ function renderCheckStage(t){
     const biasName = t.bias==='weekly' ? 'Weekly' : (t.bias==='daily' ? 'Daily' : null);
     let b2;
     if(!biasName){
-      b2 = qBlock('Which timeframe is your target based on?', [
-        'No bias → examine H1 levels to trade',
-        'Target is based on H1 here too',
-        'Exception: only when pre-empting a daily/weekly bias can the target be based on that'
-      ], body);
+      b2 = qBlock('Target timeframe?', ['No bias → H1 target','Pre-empting → bias TF'], body);
       const tfRow = document.createElement('div');
       choiceRow(tfRow, [{v:'h1',label:'H1 target'},{v:'preempt',label:'Pre-empting a daily/weekly bias'}], c.targetTF, v=>{ c.targetTF=v; persist(); }, false);
       b2.appendChild(tfRow);
@@ -1924,9 +1980,9 @@ function renderCheckStage(t){
         b2.appendChild(pg);
       }
     } else {
-      b2 = qBlock('Which H1 level do you want to enter at?', null, body);
+      b2 = qBlock('Entry level (H1)?', null, body);
     }
-    const lvl = document.createElement('input'); lvl.type='text'; lvl.placeholder='Entry price, e.g. 19,650 — goes straight into the Plan'; lvl.style.marginTop='14px'; lvl.value=c.entryLevel||'';
+    const lvl = document.createElement('input'); lvl.type='text'; lvl.placeholder='Entry price, e.g. 19,650 — goes straight into the Plan'; lvl.style.marginTop='6px'; lvl.value=c.entryLevel||'';
     lvl.addEventListener('input', ()=>{
       /* feeds the Plan's Entry. Only overwritten while the Plan entry is empty or still
          the value synced from here — so a price you adjusted in the Plan isn't clobbered. */
@@ -1936,9 +1992,8 @@ function renderCheckStage(t){
     });
     b2.appendChild(lvl);
 
-
     /* 2 — look left */
-    b2 = qBlock('Look left on the chart. Is the market…', null, body);
+    b2 = qBlock('Look left — the market is…', null, body);
     const llRow = document.createElement('div');
     const isLong = t.dir==='long';
     choiceRow(llRow, [
@@ -1948,17 +2003,12 @@ function renderCheckStage(t){
     b2.appendChild(llRow);
 
     if(c.lookLeft==='A'){
-      b2 = qBlock('Grade the level 1–3', [
-        'Number of touches near or on the level',
-        'Violence of the reactions from the level',
-        'Time price has spent there',
-        'Level visible on a higher timeframe'
-      ], body);
+      b2 = qBlock('Grade the level', ['Touches','Violent reactions','Time spent','Visible on HTF'], body);
       const gRow = document.createElement('div');
       choiceRow(gRow, [
-        {v:'1',label:'Grade 1 — needs ≥ 2 confluences'},
-        {v:'2',label:'Grade 2 — needs ≥ 1 confluence'},
-        {v:'3',label:'Grade 3 — no extra confluence needed'}
+        {v:'1',label:'1 · needs 2 conf.'},
+        {v:'2',label:'2 · needs 1 conf.'},
+        {v:'3',label:'3 · none needed'}
       ], c.levelRating, v=>{ c.levelRating=v; c.gradeConfTouched=true; persist(); }, false);
       b2.appendChild(gRow);
       const cl = document.createElement('div'); cl.style.cssText='margin-top:14px;';
@@ -1972,90 +2022,62 @@ function renderCheckStage(t){
       b2.appendChild(cl);
       if(c.levelRating){
         const need = GRADE_NEED[c.levelRating];
-        const ok = nConf >= need;
-        const msg = document.createElement('div');
-        msg.style.cssText = 'margin-top:12px;font-size:13px;color:var(--'+(ok?'go':'wait')+');';
-        msg.textContent = need===0 ? 'Grade 3: no extra confluence needed ✓'
-          : (ok ? 'Confluence requirement met ('+nConf+' / '+need+') ✓' : 'Grade '+c.levelRating+' needs at least '+need+' confluence factor'+(need>1?'s':'')+' — you have '+nConf+'. Wait.');
-        b2.appendChild(msg);
+        resultLine(b2, nConf>=need, need===0 ? 'Grade 3 ✓' : 'Confluence '+nConf+'/'+need+' ✓', 'Confluence '+nConf+'/'+need+' → wait');
       }
-      noteInput(b2, 'levelNote', 'Optional note (touches, reactions, time spent)...');
+      noteInput(b2, 'levelNote', 'Note (optional)');
     } else if(c.lookLeft==='B'){
-      b2 = qBlock('How many times has the market previously reacted to this level?', null, body);
+      b2 = qBlock('Reactions at this level?', null, body);
       const rRow = document.createElement('div');
       choiceRow(rRow, [{v:'first',label:'First time back'},{v:'few',label:'A few times'},{v:'many',label:'Many times'}], c.reactions, v=>{ c.reactions=v; persist(); }, false);
       b2.appendChild(rRow);
       if(c.reactions==='first'){
-        b2.appendChild(Object.assign(document.createElement('div'),{textContent:'Is it a deep swing?',className:'sub-label',style:'margin-top:14px;'}));
-        const dRow = document.createElement('div');
-        choiceRow(dRow, YN, c.deepSwing, v=>{ c.deepSwing=v; persist(); }, false);
-        b2.appendChild(dRow);
+        miniRow(b2, 'Deep swing?', null, YN, c.deepSwing, v=>{ c.deepSwing=v; persist(); });
         if(c.deepSwing==='yes'){
-          const w = document.createElement('div');
-          w.style.cssText='margin-top:12px;font-size:13px;color:var(--wait);';
-          w.textContent='First time back at a deep swing → wait for an SFP to form.';
-          b2.appendChild(w);
-          const sRow = document.createElement('div'); sRow.style.marginTop='10px';
-          choiceRow(sRow, [{v:'waiting',label:'Still waiting'},{v:'formed',label:'SFP formed'}], c.sfp, v=>{ c.sfp=v; persist(); }, false);
-          b2.appendChild(sRow);
+          miniRow(b2, 'SFP formed?', 'first time back at a deep swing → wait for the SFP', [{v:'waiting',label:'Still waiting'},{v:'formed',label:'SFP formed'}], c.sfp, v=>{ c.sfp=v; persist(); });
         }
       }
-      noteInput(b2, 'levelNote', 'Optional note...');
+      noteInput(b2, 'levelNote', 'Note (optional)');
     }
 
-    /* 3 — naked level, space, stop, R:R */
-    b2 = qBlock('Is the level naked?', ['The most important thing — no price action sitting on it already'], body);
-    const nkRow = document.createElement('div');
-    choiceRow(nkRow, [{v:'yes',label:'Naked'},{v:'no',label:'Not naked'}], c.naked, v=>{ c.naked=v; persist(); }, false);
-    b2.appendChild(nkRow);
-    if(c.naked==='no'){
-      const g = document.createElement('div'); g.style.marginTop='12px';
-      g.appendChild(Object.assign(document.createElement('div'),{textContent:'No naked level — what now?',className:'sub-label'}));
-      choiceRow(g, [{v:'find',label:'Find a naked level in that zone'},{v:'wait',label:'Wait for price action as price approaches'}], c.noNakedPlan, v=>{ c.noNakedPlan=v; if(v==='wait' && !c.entryMode) c.entryMode='pa'; persist(); }, false);
-      b2.appendChild(g);
-    }
+    /* 3 — A+ level: naked + most extreme + edge of range in ONE block. Decides limit vs. PA. */
+    b2 = qBlock('A+ level?', null, body);
+    const apRow = document.createElement('div'); apRow.className='opt-row';
+    [['naked','Naked'],['aplusExtreme','Most extreme in zone (HTF)'],['aplusEdge','Edge of range — not middle']].forEach(([k,label])=>{
+      const on = k==='naked' ? c.naked==='yes' : !!c[k];
+      const chip = document.createElement('div'); chip.className='opt'+(on?' selected pos':''); chip.textContent=(on?'✓ ':'')+label;
+      chip.addEventListener('click', ()=>{
+        if(k==='naked') c.naked = (c.naked==='yes' ? null : 'yes'); else c[k] = !c[k];
+        persist(); renderJourney();
+      });
+      apRow.appendChild(chip);
+    });
+    b2.appendChild(apRow);
+    resultLine(b2, aPlusOk(c), 'A+ ✓ — limit order OK', 'Not A+ → enter on PA (H1 close)');
 
-    b2 = qBlock('Enough space for a rounded retest?', ['Between where price is and your level: at least one H1 candle','No direct retests'], body);
-    const spRow = document.createElement('div');
-    choiceRow(spRow, YN, c.space, v=>{ c.space=v; persist(); }, false);
-    b2.appendChild(spRow);
-
-    b2 = qBlock('Is there a structural place for the stop?', ['Thrust candle / last extreme before the break','Set the stop FIRST — then calculate the R:R'], body);
-    const stRow = document.createElement('div');
-    choiceRow(stRow, YN, c.stopOk, v=>{ c.stopOk=v; persist(); }, false);
-    b2.appendChild(stRow);
-
-    b2 = qBlock('With that stop — does the R:R still fit?', ['Never tighten the stop to make the R:R fit'], body);
-    const rrRow = document.createElement('div');
-    choiceRow(rrRow, YN, c.rrOk, v=>{ c.rrOk=v; persist(); }, false);
-    b2.appendChild(rrRow);
-    if(c.rrOk==='no' || c.space==='no' || c.stopOk==='no'){
-      const w = document.createElement('div');
-      w.style.cssText='margin-top:12px;font-size:13px;color:var(--'+(c.rrOk==='no'?'nogo':'wait')+');';
-      w.textContent = c.rrOk==='no' ? 'R:R too low with the structural stop → no trade.' : 'Not all boxes ticked → wait for price action.';
-      b2.appendChild(w);
-    }
+    /* 4 — room, stop, R:R as three compact rows. Stop first, then R:R. */
+    b2 = qBlock('Room · Stop · R:R', null, body);
+    miniRow(b2, 'Room for a rounded retest?', '≥ 1 H1 candle away', YN, c.space, v=>{ c.space=v; persist(); });
+    miniRow(b2, 'Structural stop?', 'thrust candle / last extreme — set it FIRST', YN, c.stopOk, v=>{ c.stopOk=v; persist(); });
+    miniRow(b2, 'R:R fits with that stop?', 'never tighten the stop to fit', [{v:'yes',label:'Yes'},{v:'no',label:'No',neg:true}], c.rrOk, v=>{ c.rrOk=v; persist(); });
   });
 
   /* Candle Shape only applies to a real (not-failed) Engulfing pattern — other setups
      don't share this shape, and a failed pattern is judged on the fail itself, not the shape. */
   if(!noBias && (patternsOf(t).includes('Bullish Engulfing') || patternsOf(t).includes('Bearish Engulfing'))){
     wrap.appendChild(Object.assign(document.createElement('div'),{className:'section-div',textContent:'Candle Shape'}));
-    b = qBlock('Does the candle itself check out?', [
-      'Reversal — not continuation, not range',
-      'Clean wick, solid close',
-      'Right color engulfed (vs. your bias)'
-    ]);
+    b = qBlock('Candle OK?', ['Reversal, not range','Clean wick, solid close','Right color engulfed']);
     const row2 = document.createElement('div');
-    choiceRow(row2, [{v:'yes',label:'Checks out'},{v:'no',label:'Looks off'}], c.candleOk, v=>{ c.candleOk=v; persist(); }, true);
+    choiceRow(row2, [{v:'yes',label:'Checks out'},{v:'no',label:'Looks off',neg:true}], c.candleOk, v=>{ c.candleOk=v; persist(); }, true);
     b.appendChild(row2);
-    const note1 = document.createElement('input'); note1.type='text'; note1.placeholder='Optional note...'; note1.style.marginTop='16px'; note1.value=c.candleNote;
-    note1.addEventListener('input', ()=>{ c.candleNote=note1.value; persist(); });
-    b.appendChild(note1);
+    if(c.candleOk==='no' || c.candleNote){
+      const note1 = document.createElement('input'); note1.type='text'; note1.placeholder='What’s off?'; note1.style.marginTop='12px'; note1.value=c.candleNote||'';
+      note1.addEventListener('input', ()=>{ c.candleNote=note1.value; persist(); });
+      b.appendChild(note1);
+    }
   }
 
-  wrap.appendChild(Object.assign(document.createElement('div'),{className:'section-div',textContent:'Interference & Context'}));
-  b = qBlock('How are the Daily EMAs aligned?');
+  wrap.appendChild(Object.assign(document.createElement('div'),{className:'section-div',textContent:'Context'}));
+  b = qBlock('Daily EMAs');
   if(!c.emaTags) c.emaTags = [];
   const emaRow = document.createElement('div');
   multiChipRow(emaRow, ['Bullish','Bearish','Price above','Price below','Retesting','Crossing'], c.emaTags, val=>{
@@ -2067,47 +2089,23 @@ function renderCheckStage(t){
 
   /* the old separate "on the way to your target" note is merged into this block — keep any note already written */
   if(c.trouble){ c.contextNote = c.contextNote ? (c.contextNote+' / '+c.trouble) : c.trouble; c.trouble = ''; persist(); }
-  b = qBlock('High-impact news (PMI, PPI, CPI, FOMC…) in the next 3 hours?');
-  const newsRow = document.createElement('div');
-  choiceRow(newsRow, [{v:'no',label:'No'},{v:'yes',label:'Yes',neg:true}], c.news, v=>{ c.news=v; persist(); }, true);
-  b.appendChild(newsRow);
-  if(c.news==='yes'){
-    b.appendChild(Object.assign(document.createElement('div'),{style:'margin-top:12px;font-size:13px;color:var(--nogo);',textContent:'No new orders. Delete open limit orders that aren’t filled yet.'}));
+  b = qBlock('Context check');
+  miniRow(b, 'News within 3h?', 'PMI · CPI · PPI · FOMC…', [{v:'no',label:'No'},{v:'yes',label:'Yes',neg:true}], c.news, v=>{ c.news=v; persist(); });
+  if(!noBias) miniRow(b, 'Still with your bias?', 'daily + 1h', [{v:'yes',label:'Fits'},{v:'no',label:'Would flip',neg:true}], c.biasOk, v=>{ c.biasOk=v; persist(); });
+  miniRow(b, 'Any red flag?', null, [{v:'clear',label:'Clear'},{v:'conflict',label:'Something’s off',neg:true}], c.context, v=>{ c.context=v; persist(); },
+    ['Bad daily close','Opposing D/W candle','D vs 1h mixed','Trouble before target','1h S/R at entry','Price already at entry/target']);
+  if(c.context==='conflict' || c.contextNote){
+    const note3 = document.createElement('input'); note3.type='text'; note3.placeholder='What’s off?'; note3.style.marginTop='8px'; note3.value=c.contextNote||'';
+    note3.addEventListener('input', ()=>{ c.contextNote=note3.value; persist(); });
+    b.appendChild(note3);
   }
 
-  b = qBlock('Anything else working against this — conflicting levels/candles, trouble on the way to your target, or mixed signals?', [
-    'Daily close checked — no warning sign',
-    'No opposing Hammer/Engulfing on Daily or Weekly',
-    'Daily bias and 1h bias agree — not mixed',
-    'Trouble levels before target marked',
-    'Developing 1h S/R near entry',
-    'Price not already sitting on entry or target'
-  ]);
-  const row4 = document.createElement('div');
-  choiceRow(row4, [{v:'clear',label:'Clear'},{v:'conflict',label:'Something’s off'}], c.context, v=>{ c.context=v; persist(); }, true);
-  b.appendChild(row4);
-  const note3 = document.createElement('input'); note3.type='text'; note3.placeholder='If something’s off, what?'; note3.style.marginTop='16px'; note3.value=c.contextNote;
-  note3.addEventListener('input', ()=>{ c.contextNote=note3.value; persist(); });
-  b.appendChild(note3);
-
-  b = qBlock('Does your planned entry still go with your bias (daily + 1h)?');
-  const row5 = document.createElement('div');
-  choiceRow(row5, [{v:'yes',label:'Still fits'},{v:'no',label:'Would flip'}], c.biasOk, v=>{ c.biasOk=v; persist(); }, false);
-  b.appendChild(row5);
-  if(noBias) wrap.removeChild(b);
-
   wrap.appendChild(Object.assign(document.createElement('div'),{className:'section-div',textContent:'Mindset'}));
-  b = qBlock('Patient, or forcing this one?', [
-    'Okay with it if it goes wrong?',
-    'Time of day — how’d today’s candle look if filled?',
-    'Not trading because you missed something earlier?',
-    'Can you tell a story about this trade?',
-    'Protection Tool running?'
-  ]);
+  b = qBlock('Patient — or forcing it?', ['OK if it fails','Not after a missed trade','Today’s candle if filled','Clear story','Protection Tool on']);
   const row6 = document.createElement('div');
-  choiceRow(row6, [{v:'patient',label:'Patient, clear head'},{v:'neutral',label:'Neutral'},{v:'forcing',label:'Forcing it'}], c.mindset, v=>{ c.mindset=v; persist(); }, false);
+  choiceRow(row6, [{v:'patient',label:'Patient'},{v:'neutral',label:'Neutral'},{v:'forcing',label:'Forcing it',neg:true}], c.mindset, v=>{ c.mindset=v; persist(); }, false);
   b.appendChild(row6);
-  const note5 = document.createElement('input'); note5.type='text'; note5.placeholder='Optional note...'; note5.style.marginTop='16px'; note5.value=c.mindsetNote;
+  const note5 = document.createElement('input'); note5.type='text'; note5.placeholder='Note (optional)'; note5.style.marginTop='12px'; note5.value=c.mindsetNote||'';
   note5.addEventListener('input', ()=>{ c.mindsetNote=note5.value; persist(); });
   b.appendChild(note5);
 
@@ -2115,21 +2113,18 @@ function renderCheckStage(t){
   const flags = ruleFlags(t);
   const F = (lvl,msg)=> flags.push({lvl,msg});
   if(c.candleOk==='no') F('nogo','Candle looks off');
-  if(c.context==='conflict') F('nogo','Something is working against it');
-  if(c.mindset==='forcing') F('nogo','You are forcing it');
+  if(c.context==='conflict') F('nogo','Red flag in the context');
+  if(c.mindset==='forcing') F('nogo','Forcing it');
   if(c.rrOk==='no') F('nogo','R:R too low with the structural stop');
-  if(c.gradeConfTouched){ if(!gradeMet) F('wait','Not enough confluence for this grade'); }
+  if(c.gradeConfTouched){ if(!gradeMet) F('wait','Not enough confluence'); }
   else if(c.levelRating==='1') F('wait','Grade 1 needs 2 confluences');
-  if(c.naked==='no') F('wait','Level not naked');
-  if(c.space==='no') F('wait','No room for a rounded retest');
+  if(c.space==='no') F('wait','No room for a retest');
   if(c.stopOk==='no') F('wait','No structural stop yet');
   if(c.lookLeft==='B' && c.reactions==='first' && c.deepSwing==='yes' && c.sfp!=='formed') F('wait','Wait for the SFP');
   const lv = flags.map(f=>f.lvl);
   const verdictClass = lv.includes('nogo') ? 'nogo' : (lv.includes('wait') ? 'wait' : 'go');
   const verdictText = verdictClass==='nogo' ? 'Skip this one' : (verdictClass==='wait' ? 'Worth a second look' : 'Clean setup');
-  /* show the hard blockers first, then the "wait" ones, then plain info */
-  const order = { nogo:0, wait:1, info:2 };
-  const strip = verdictStripEl(verdictClass, verdictText, [...flags].sort((a,b)=>order[a.lvl]-order[b.lvl]).map(f=>f.msg));
+  const strip = verdictStripEl(verdictClass, verdictText, sortFlags(flags));
 
   const actions = document.createElement('div');
   actions.className = 'actions';
@@ -2233,43 +2228,35 @@ function renderCheckStage(t){
   }
 
   /* how the entry will be taken — carried into the Plan as the preselected entry trigger */
-  const emGroup = subGroup(headPanel, 'Planned entry — how do you plan to go in?', true);
+  const emGroup = subGroup(headPanel, 'How do you go in?', true);
   const emRow = document.createElement('div');
   choiceRow(emRow, [{v:'limit',label:'Limit order'},{v:'pa',label:'Price action'}], c.entryMode, v=>{ c.entryMode=(c.entryMode===v?null:v); persist(); }, false);
   emGroup.appendChild(emRow);
-  if(c.entryMode==='pa') emGroup.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',style:'margin-top:10px;',textContent:'Enter only after the H1 candle has closed. You get a short double check in the Plan.'}));
-  /* Limit orders only at A+ levels — all three must be ticked */
+  if(c.entryMode==='pa') emGroup.appendChild(Object.assign(document.createElement('div'),{style:'margin-top:10px;',innerHTML:'<span class="hint-pill">Enter after the H1 close</span>'}));
+  /* limit orders only at A+ levels — the A+ chips sit under Level & Target */
   if(c.entryMode==='limit' || plansLimit(t)){
-    const ap =document.createElement('div'); ap.style.marginTop='14px';
-    ap.appendChild(Object.assign(document.createElement('div'),{className:'sub-label',textContent:'A+ level? (all three, or no limit order)'}));
-    const apRow = document.createElement('div'); apRow.className='opt-row';
-    [['aplusExtreme','Most extreme level in this zone (HTF)'],['aplusEdge','At the edge of the range — not the middle'],['naked','Naked']].forEach(([k,label])=>{
-      const on = k==='naked' ? c.naked==='yes' : !!c[k];
-      const chip = document.createElement('div'); chip.className='opt'+(on?' selected pos':''); chip.textContent=label;
-      chip.addEventListener('click', ()=>{
-        if(k==='naked') c.naked = (c.naked==='yes' ? null : 'yes'); else c[k] = !c[k];
-        persist(); renderJourney();
-      });
-      apRow.appendChild(chip);
-    });
-    ap.appendChild(apRow);
     const ok = aPlusOk(c);
-    ap.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',style:'margin-top:10px;color:var(--'+(ok?'go':'wait')+');',
-      textContent: ok ? 'A+ level ✓ — limit order is OK.' : 'Not A+ → no limit order. Wait for the better level, or switch to price action.'}));
-    emGroup.appendChild(ap);
+    emGroup.appendChild(Object.assign(document.createElement('div'),{style:'margin-top:10px;',
+      innerHTML:'<span class="hint-pill" style="color:var(--'+(ok?'go':'wait')+');background:var(--'+(ok?'go':'wait')+'-dim);">'+(ok?'A+ level ✓':'Only at an A+ level — tick it under Level &amp; Target')+'</span>'}));
   }
 
+  /* order: verdict on top (sticks while you scroll) → other trades → asset/direction → checklist */
   const outer = document.createElement('div');
+  if(unsetBias){
+    const rf = ruleFlags(t);
+    if(rf.length){ const lv2 = rf.map(f=>f.lvl); const cls = lv2.includes('nogo')?'nogo':(lv2.includes('wait')?'wait':'go'); outer.appendChild(verdictStripEl(cls, cls==='nogo'?'Skip this one':(cls==='wait'?'Worth a second look':'Heads-up'), sortFlags(rf))); }
+  }else{
+    outer.appendChild(strip);
+  }
   const otp = otherTradesPanel(t); if(otp) outer.appendChild(otp);
   outer.appendChild(headPanel);
   if(unsetBias){
     const hintP = document.createElement('div'); hintP.className='panel';
     hintP.style.cssText = 'color:var(--ink-dim);font-size:13.5px;';
-    hintP.textContent = 'Pick your bias above to continue — Weekly / Daily takes you through location and level grading. "None of them" = no valid bias → by your rules no trade.';
+    hintP.textContent = 'Pick your bias above to continue. “None of them” = no valid bias → no trade.';
     outer.appendChild(hintP);
     return outer;
   }
-  outer.appendChild(strip);
   const panel = document.createElement('div'); panel.className='panel';
   panel.appendChild(wrap);
   outer.appendChild(panel);
@@ -2283,66 +2270,66 @@ function renderCheckStage(t){
 --------------------------------------------------------------------- */
 function renderPlanStage(t){
   const outer = document.createElement('div');
-  const otp = otherTradesPanel(t); if(otp) outer.appendChild(otp);
-  /* same plan rules as in the Check (day limit, news, A+ for limit orders…) — only shown when something applies */
+  /* same plan rules as in the Check (day limit, news, A+ for limit orders…) — on top, sticky, only when something applies */
   const pf = ruleFlags(t);
   if(pf.length){
     const lv = pf.map(f=>f.lvl);
     const cls = lv.includes('nogo') ? 'nogo' : (lv.includes('wait') ? 'wait' : 'go');
-    const order = { nogo:0, wait:1, info:2 };
-    outer.appendChild(verdictStripEl(cls, cls==='nogo' ? 'Your rules say: no trade' : (cls==='wait' ? 'Your rules say: wait' : 'Heads-up'), [...pf].sort((a,b)=>order[a.lvl]-order[b.lvl]).map(f=>f.msg)));
+    outer.appendChild(verdictStripEl(cls, cls==='nogo' ? 'Your rules say: no trade' : (cls==='wait' ? 'Your rules say: wait' : 'Heads-up'), sortFlags(pf)));
   }
+  const otp = otherTradesPanel(t); if(otp) outer.appendChild(otp);
   const panel = document.createElement('div'); panel.className='panel';
-  panel.innerHTML = `<div class="panel-label">Levels</div>`;
+  panel.innerHTML = '<div class="panel-label">Levels <span class="hint-pill" style="font-weight:400;letter-spacing:0;text-transform:none;">Stop first → then R:R</span></div>';
 
-  const rrLine = document.createElement('div'); rrLine.className='panel-sub'; rrLine.style.margin='4px 0 0';
+  /* Entry · Stop · Target · R:R in one row (2 per row on phones) */
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;align-items:end;';
+  const rrBox = document.createElement('div'); rrBox.className='field';
+  rrBox.innerHTML = '<label>R:R</label>';
+  const rrVal = document.createElement('div'); rrVal.className='rr-tile'; rrVal.style.cssText='width:100%;justify-content:center;padding:7px 10px;';
+  rrBox.appendChild(rrVal);
   const updRR = ()=>{
     const r = plannedR(t.plan);
-    rrLine.innerHTML = 'Stop first — thrust candle / last extreme before the break. Then read the R:R'
-      + (r!=null ? ': <b style="font-family:var(--mono);color:var(--ink);">'+r.toFixed(2)+'R</b>' : '.');
+    rrVal.innerHTML = r!=null ? '<b style="color:var(--accent);">'+r.toFixed(2)+'</b><span style="color:var(--ink-faint);font-size:12px;">R</span>' : '<span style="color:var(--ink-faint);">—</span>';
   };
-  const grid = document.createElement('div'); grid.className='field-row';
   [['entry','Entry'],['stop','Stop'],['target','Target']].forEach(([key,label])=>{
     const f = document.createElement('div'); f.className='field';
-    f.innerHTML = `<label>${label}</label>`;
-    const inp = document.createElement('input'); inp.type='text'; inp.value=t.plan[key]||''; inp.placeholder='e.g. 2378.40';
+    f.innerHTML = `<label>${label}${key==='stop'?' <span style="color:var(--ink-faint);font-weight:400;">· thrust candle / last extreme</span>':''}</label>`;
+    const inp = document.createElement('input'); inp.type='text'; inp.value=t.plan[key]||''; inp.placeholder='—';
     inp.addEventListener('input', ()=>{ t.plan[key]=inp.value; persist(); updRR(); });
     f.appendChild(inp);
     grid.appendChild(f);
   });
-  panel.appendChild(grid);
+  grid.appendChild(rrBox);
   updRR();
-  panel.appendChild(rrLine);
+  panel.appendChild(grid);
 
   /* Which price action actually triggered the entry — tracked per trade so the
      Stats can show which entry style works. */
   const trigWrap = document.createElement('div'); trigWrap.style.cssText='margin-top:20px;padding-top:20px;border-top:1px solid var(--line-soft);';
-  trigWrap.appendChild(Object.assign(document.createElement('div'),{className:'sub-label',textContent:'Entry trigger (price action)'}));
-  if(t.check && t.check.noNakedPlan==='wait'){
-    trigWrap.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',textContent:'You chose to wait for price action at the level — which one did you enter on?'}));
-  }
+  trigWrap.appendChild(Object.assign(document.createElement('div'),{className:'sub-label',textContent:'Entry trigger'}));
   const isLongT = t.dir==='long';
   /* only triggers that fit the trade's direction */
   const TRIGGERS = isLongT ? [
-    { v:'Hammer + Thrust',     hint:'Entry = high of the Hammer' },
-    { v:'Bullish Engulfing',   hint:'Entry = high before the engulfing candle' },
+    { v:'Hammer + Thrust',     hint:'Entry = Hammer high' },
+    { v:'Bullish Engulfing',   hint:'Entry = high before the engulfing' },
     { v:'Inside Hour Failure', hint:'' },
     { v:'Pattern Failure', hint:'' },
-    { v:'Limit order at level',hint:'No price action — resting order at the level. Only at an A+ level.' }
+    { v:'Limit order at level',hint:'A+ level only' }
   ] : [
-    { v:'Shooting Star + Thrust', hint:'Entry = low of the Shooting Star' },
-    { v:'Bearish Engulfing',      hint:'Entry = low before the engulfing candle' },
+    { v:'Shooting Star + Thrust', hint:'Entry = Shooting Star low' },
+    { v:'Bearish Engulfing',      hint:'Entry = low before the engulfing' },
     { v:'Inside Hour Failure',    hint:'' },
     { v:'Pattern Failure',    hint:'' },
-    { v:'Limit order at level',   hint:'No price action — resting order at the level. Only at an A+ level.' }
+    { v:'Limit order at level',   hint:'A+ level only' }
   ];
   /* map values saved by the earlier direction-neutral version */
   if(t.plan.entryPA==='Hammer / Shooting Star + Thrust') t.plan.entryPA = TRIGGERS[0].v;
   if(t.plan.entryPA==='Bullish / Bearish Engulfing') t.plan.entryPA = TRIGGERS[1].v;
-  /* preselect from the Check's "How do you plan to enter?" — once, so a later deselect sticks */
+  /* preselect from the Check's "How do you go in?" — once, so a later deselect sticks */
   if(!t.plan.entryPASeeded){
     t.plan.entryPASeeded = true;
-    if(!t.plan.entryPA && t.check && t.check.entryMode==='limit'){ t.plan.entryPA = 'Limit order at level'; persist(); }
+    if(!t.plan.entryPA && t.check && t.check.entryMode==='limit'){ t.plan.entryPA = LIMIT_V; persist(); }
   }
   const trigRow = document.createElement('div'); trigRow.className='opt-row';
   TRIGGERS.forEach(o=>{
@@ -2354,30 +2341,36 @@ function renderPlanStage(t){
   });
   trigWrap.appendChild(trigRow);
   const sel = TRIGGERS.find(o=>o.v===t.plan.entryPA);
-  if(sel && sel.hint) trigWrap.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',style:'margin-top:10px;',textContent:sel.hint}));
+  if(sel && sel.hint){
+    const isLim = sel.v===LIMIT_V, ok = !isLim || aPlusOk(t.check);
+    const col = isLim ? (ok?'go':'wait') : 'accent';
+    trigWrap.appendChild(Object.assign(document.createElement('div'),{style:'margin-top:10px;',
+      innerHTML:'<span class="hint-pill" style="color:var(--'+(col==='accent'?'accent':col)+');background:var(--'+(col==='accent'?'accent':col)+'-dim);">'+escapeHtml(isLim ? (ok?'A+ level ✓':'Not A+ → no limit') : sel.hint)+'</span>'}));
+  }
   /* free-text detail for the entry trigger */
   const trigNote = document.createElement('input'); trigNote.type='text'; trigNote.style.marginTop='12px';
-  trigNote.placeholder='Extra detail on the entry trigger (optional)'; trigNote.value = t.plan.entryNote || '';
+  trigNote.placeholder='Note (optional)'; trigNote.value = t.plan.entryNote || '';
   trigNote.addEventListener('input', ()=>{ t.plan.entryNote = trigNote.value; persist(); });
   trigWrap.appendChild(trigNote);
   panel.appendChild(trigWrap);
 
   /* Price-action double check — only when the entry is price action, not a resting limit order */
-  const isPA =t.plan.entryPA ? t.plan.entryPA!==LIMIT_V : (t.check && t.check.entryMode==='pa');
+  const isPA = t.plan.entryPA ? t.plan.entryPA!==LIMIT_V : (t.check && t.check.entryMode==='pa');
   if(isPA){
     if(!Array.isArray(t.plan.paChecks)) t.plan.paChecks = [];
     const PA_ITEMS = [
-      { k:'size',  label:'Candle is big enough compared to the ones before' },
-      { k:'run',   label: isLongT ? 'Not running straight into an H1 resistance that holds' : 'Not running straight into an H1 support that holds' },
-      { k:'early', label:'H1 candle has CLOSED and it’s really the picture I wanted — not jumping in early' }
+      { k:'size',  label:'Big candle vs. the ones before' },
+      { k:'run',   label: isLongT ? 'No H1 resistance right ahead' : 'No H1 support right ahead' },
+      { k:'early', label:'H1 closed — the picture I wanted' }
     ];
     const paWrap = document.createElement('div'); paWrap.style.cssText='margin-top:20px;padding-top:20px;border-top:1px solid var(--line-soft);';
-    paWrap.appendChild(Object.assign(document.createElement('div'),{className:'sub-label',textContent:'Price action double check — is it really valid?'}));
+    paWrap.appendChild(Object.assign(document.createElement('div'),{className:'sub-label',textContent:'PA double check'}));
     const paRow = document.createElement('div'); paRow.className='opt-row';
     PA_ITEMS.forEach(it=>{
+      const on = t.plan.paChecks.includes(it.k);
       const chip = document.createElement('div');
-      chip.className = 'opt' + (t.plan.paChecks.includes(it.k) ? ' selected' : '');
-      chip.textContent = it.label;
+      chip.className = 'opt' + (on ? ' selected pos' : '');
+      chip.textContent = (on?'✓ ':'')+it.label;
       chip.addEventListener('click', ()=>{
         const i = t.plan.paChecks.indexOf(it.k);
         if(i>-1) t.plan.paChecks.splice(i,1); else t.plan.paChecks.push(it.k);
@@ -2387,7 +2380,8 @@ function renderPlanStage(t){
     });
     paWrap.appendChild(paRow);
     const okAll = PA_ITEMS.every(it=>t.plan.paChecks.includes(it.k));
-    paWrap.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',style:'margin-top:10px;color:'+(okAll?'var(--go)':'var(--wait)')+';',textContent: okAll ? 'All confirmed — valid price action ✓' : 'Not all confirmed → wait, don’t jump in yet.'}));
+    paWrap.appendChild(Object.assign(document.createElement('div'),{style:'margin-top:10px;',
+      innerHTML:'<span class="hint-pill" style="color:var(--'+(okAll?'go':'wait')+');background:var(--'+(okAll?'go':'wait')+'-dim);">'+(okAll?'Valid PA ✓':'Not all ticked → don’t jump in yet')+'</span>'}));
     panel.appendChild(paWrap);
   }
   outer.appendChild(panel);
@@ -2396,7 +2390,7 @@ function renderPlanStage(t){
   let draftActionTypes = [];
 
   const ftaPanel = document.createElement('div'); ftaPanel.className='panel';
-  ftaPanel.innerHTML = `<div class="panel-label">FTAs</div><div class="panel-sub">Where might this get interesting on the way? Stop adjustment, adding, or an alternate entry if you miss it.</div>`;
+  ftaPanel.innerHTML = `<div class="panel-label">FTAs</div><div class="panel-sub">Stop moves, adds, 2nd-chance entries on the way.</div>`;
   const list = document.createElement('div'); list.className='fta-list';
   if(t.plan.ftas.length===0){
     list.innerHTML = '<div class="empty-hint" style="padding:0 0 4px;">No FTAs marked yet.</div>';
@@ -2604,7 +2598,7 @@ const MGMT_FORMS = {
   },
   'Adjust Stop': {
     title: 'What level did we break? Did price move aggressively or slowly?',
-    facts: ['Only for a structural reason — never widen the stop', 'Aggressive move → manage aggressively, trail over the thrust candle', 'Slow move → give it more room'],
+    facts: ['Structural reason only','Never widen','Aggressive → trail over thrust candle','Slow → more room'],
     fields: [['oldStop','Old stop',''],['newStop','New stop (level)','e.g. 19,540'],['levelBroken','Level that was broken','e.g. 1h swing low']],
     yn: [],
     choices: [['speed','Price move',['Aggressive','Slow']]],
@@ -2612,12 +2606,7 @@ const MGMT_FORMS = {
   },
   'Cut Trade': {
     title: 'Why do you want to cut?',
-    facts: [
-      'Only with a structural reason: new extreme, retest from the other side (lost the first printed high/low on a 1h close), a new H1 level that holds',
-      'Just a feeling (“didn’t like the reaction”)? → stay in and trail the stop over the thrust candle instead',
-      'Heading towards end of day — daily bias might turn against you',
-      'Don’t be scared of a loss — you know what you’re risking, no room for emotion here'
-    ],
+    facts: ['Structural reason only','New extreme','Retest from the other side','New H1 level holds','Just a feeling → trail the stop instead','End of day → bias may turn'],
     fields: [['price','Exit price','e.g. 19,580']],
     yn: [],
     choices: [],
