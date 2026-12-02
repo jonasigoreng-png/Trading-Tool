@@ -236,7 +236,7 @@ h1,h2,h3{ font-family:var(--mono); letter-spacing:-0.01em; margin:0; }
 .mini-row{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:11px 0; border-top:1px solid var(--line-soft); }
 .mini-row:first-of-type{ border-top:none; }
 .mini-row .ml{ font-size:14px; font-weight:600; color:var(--ink); }
-.mini-row .ml small{ display:block; font-family:var(--mono); font-weight:400; font-size:11px; color:var(--ink-faint); margin-top:3px; }
+.mini-row .ml small{ display:block; font-family:var(--mono); font-weight:400; font-size:12.5px; color:var(--ink-dim); margin-top:5px; }
 .mini-row .opt-row{ flex-shrink:0; gap:6px; }
 .mini-row .opt{ padding:7px 12px; }
 .rr-tile{ display:inline-flex; align-items:baseline; gap:8px; font-family:var(--mono); padding:8px 12px; border-radius:6px; background:var(--panel-raised); border:1px solid var(--line); }
@@ -1755,8 +1755,8 @@ function otherTradesPanel(t){
       + '<span class="fta-action-badge" style="background:var(--wait-dim);color:var(--wait);">'+tag+'</span>'
       + '<span style="font-family:var(--mono);font-size:13px;">'+escapeHtml(x.asset)+' '+(x.dir==='long'?'L':'S')+'</span>'
       + '<span style="color:var(--ink-dim);font-size:12.5px;">'+q+'</span></div>';
-    const btns = document.createElement('div'); btns.style.cssText='display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;';
-    const mk = (label, title, fn, style)=>{ const b=document.createElement('button'); b.className='btn'+(style==='primary'?' primary':''); b.style.cssText='padding:6px 10px;font-size:11.5px;'+(style==='faint'?'color:var(--ink-faint);':''); b.textContent=label; b.title=title; b.addEventListener('click', fn); btns.appendChild(b); };
+    const btns = document.createElement('div'); btns.style.cssText='display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;align-items:center;';
+    const mk = (label, title, fn, style)=>{ const b=document.createElement('button'); b.className='btn'+(style==='primary'?' primary':''); b.style.cssText = style==='faint' ? 'background:none;border:none;padding:4px 2px;font-size:10.5px;color:var(--ink-faint);text-decoration:underline;' : 'padding:6px 10px;font-size:11.5px;'; b.textContent=label; b.title=title; b.addEventListener('click', fn); btns.appendChild(b); };
     if(x.stage==='planned'){
       mk('Live', 'The order got filled — move it to Active', ()=>{
         x.stage='active'; if(!x.activeAt) x.activeAt=Date.now();
@@ -1769,7 +1769,7 @@ function otherTradesPanel(t){
       showNotice('“← All trades” brings you back — then reopen your '+(back||'')+' check.');
     }, x.stage==='planned' ? '' : 'primary');
     mk('✓', 'Noted — hide until later', ()=>{ ackOthers.add(x.id+':'+x.stage); renderJourney(); }, '');
-    mk('Hide forever', 'Never show this trade here again (also left out of the day limit)', ()=>{
+    mk('hide forever', 'Never show this trade here again (also left out of the day limit)', ()=>{
       if(!confirm('Never show '+x.asset+' here again? It is also left out of your 2R day limit.')) return;
       x.hideFromOthers = true; persist(); renderJourney();
     }, 'faint');
