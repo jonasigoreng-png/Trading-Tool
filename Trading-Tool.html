@@ -419,7 +419,7 @@ html{ -webkit-text-size-adjust:100%; }
       <input type="file" id="importFile" accept=".xlsx,.xls" style="display:none;">
     </div>
     <div class="import-status" id="importStatus"></div>
-    <div style="margin-top:10px;"><button id="recoverBtn" style="background:none;border:none;color:var(--ink-faint);font-family:var(--mono);font-size:11px;text-decoration:underline;cursor:pointer;padding:0;">Recover deleted / missing trades</button></div>
+    <div style="margin-top:10px;"><button id="recoverBtn" style="background:none;border:none;color:var(--ink-faint);font-family:var(--mono);font-size:11px;text-decoration:underline;cursor:pointer;padding:0;">Recover deleted / missing trades</button> <button id="briefingBtn" style="background:none;border:none;color:var(--ink-faint);font-family:var(--mono);font-size:11px;text-decoration:underline;cursor:pointer;padding:0;margin-left:14px;">Copy briefing for Claude</button></div>
   </div>
 
   <!-- ============ JOURNEY ============ -->
@@ -2495,6 +2495,11 @@ function mgmtDetailPairs(e){
   return out;
 }
 /* one-line text version — used by the Excel export */
+/* the stop that was actually live at the end: last 'Adjust Stop' → New stop, else the planned stop */
+function effectiveStop(t){
+  const adj = (t.mgmtLog||[]).filter(e=>e.kind==='Adjust Stop' && e.data && String(e.data.newStop||'').trim());
+  return adj.length ? String(adj[adj.length-1].data.newStop).trim() : (t.plan.stop||'');
+}
 function mgmtSummary(e){
   const bits = mgmtDetailPairs(e).map(([k,v])=>k+': '+v);
   if(e.note) bits.push('Note: '+e.note);
@@ -2623,6 +2628,16 @@ function renderJournalStage(t){
     chip.textContent = label;
     chip.addEventListener('click', ()=>{
       d.outcome = (d.outcome===val ? null : val);
+      /* Exit price suggestion: Loss → the (last adjusted) stop, Win → the target. Only fills an empty field
+         or one that still holds an earlier suggestion — a cut price or a price you typed yourself stays. */
+      (function(){
+        const cur = String(d.exitPrice||'').trim();
+        if(cur && cur!==d.exitAuto) return;
+        let sug = '';
+        if(d.outcome==='loss') sug = effectiveStop(t);
+        else if(d.outcome==='win') sug = t.plan.target || '';
+        d.exitPrice = sug; d.exitAuto = sug;
+      })();
       /* Loss → R multiple and PNL start with a minus sign (typing a plain number gets the minus added when you leave the field) */
       ['rMultiple','pnl'].forEach(k=>{
         let v = String(d[k]||'').trim();
@@ -3043,6 +3058,12 @@ function renderReview(){
   exportBtn.textContent = 'Export to Excel (.xlsx)';
   exportBtn.addEventListener('click', ()=> exportJournalToExcel(rows));
   filterRow.appendChild(exportBtn);
+  const lossBtn = document.createElement('button');
+  lossBtn.className = 'export-btn';
+  lossBtn.textContent = 'Texts for AI (.md)';
+  lossBtn.title = 'All notes and evaluations of your losing trades as one text — copied to the clipboard and downloaded, ready to paste into Claude';
+  lossBtn.addEventListener('click', ()=> openExportDialog());
+  filterRow.appendChild(lossBtn);
   container.appendChild(filterRow);
 
   const tableWrap = document.createElement('div'); tableWrap.className='table-wrap';
@@ -3086,6 +3107,92 @@ function renderReview(){
   tableWrap.appendChild(table);
   container.appendChild(tableWrap);
 
+}
+
+const EXPORT_OUTCOMES = [['loss','Losses'],['win','Wins'],['be','Breakeven']];
+const EXPORT_FIELDS = [
+  ['meta','Key data (R, bias, trigger, planned entry)'],
+  ['eval','Evaluation'],
+  ['mgmt','Management log (adds, stop moves, cuts)'],
+  ['mind','Mindset + note'],
+  ['check','Check notes (level, candle, context, pre-empt)'],
+  ['trig','Entry trigger note']
+];
+let exportSel = { outcomes:{loss:true}, fields:{meta:true, eval:true, mgmt:true, mind:true, check:true, trig:true} };
+
+function buildTradeTexts(){
+  const o = exportSel.outcomes, f = exportSel.fields;
+  const names = EXPORT_OUTCOMES.filter(([k])=>o[k]).map(([,l])=>l.toLowerCase());
+  const list = journaledTrades().filter(t=>o[outcomeOf(t)])
+    .sort((a,b)=>((a.closeData&&a.closeData.closedAtMs)||a.createdAt||0)-((b.closeData&&b.closeData.closedAtMs)||b.createdAt||0));
+  const L = [];
+  L.push('# My trades ('+names.join(', ')+') — notes & evaluations');
+  L.push('');
+  L.push('Task: Read all '+list.length+' trades below. Find recurring patterns in my own words (mistakes, mindset, entries, management, setups/assets/times that repeat)'+(names.length>1?'. Compare the groups: what do my winners have that my losers lack?':'')+'. Name the top 3–5 patterns with the trade numbers as evidence, say what is NOT a pattern, and suggest one concrete rule per pattern. Be direct.');
+  L.push('');
+  list.forEach((t,i)=>{
+    const c = t.check||{}, d = t.closeData||{}, p = t.plan||{};
+    const oc = ({win:'WIN',loss:'LOSS',be:'BE'})[outcomeOf(t)]||'';
+    L.push('## Trade '+(i+1)+' — '+oc+' · '+t.asset+' '+(t.dir==='long'?'Long':'Short')+' · '+patternsOf(t).join(', ')+' · '+(fmtDateTime(d.closedAtMs||t.activeAt||t.createdAt)||''));
+    if(f.meta){
+      const meta = [];
+      if(/\d/.test(String(d.rMultiple||''))) meta.push('R '+d.rMultiple);
+      if(outcomeOf(t)==='loss' && d.unrealizedR) meta.push('was +'+String(d.unrealizedR).replace(/^\+/,'')+'R in profit before');
+      if(d.stopUsedPct) meta.push('stop used '+d.stopUsedPct);
+      if(t.bias) meta.push('bias '+t.bias);
+      if(p.entryPA) meta.push('trigger '+p.entryPA);
+      if(c.entryMode) meta.push('planned entry '+(c.entryMode==='pa'?'price action':'limit order'));
+      if(meta.length) L.push(meta.join(' · '));
+    }
+    const notes = [];
+    if(f.trig) notes.push(['Entry trigger note',p.entryNote]);
+    if(f.check) notes.push(['Level note',c.levelNote],['Context / what was off',c.contextNote],['Candle note',c.candleNote],['Pre-empt note',c.preemptNote]);
+    if(f.mind) notes.push(['Mindset ('+(c.mindset||'—')+')',c.mindsetNote]);
+    notes.forEach(([k,v])=>{ if(v && String(v).trim()) L.push('- '+k+': '+String(v).trim()); });
+    if(f.mgmt) (t.mgmtLog||[]).forEach(e=>{ L.push('- Mgmt: '+mgmtSummary(e)); });
+    if(f.eval) L.push('- **Evaluation:** '+((t.journal&&t.journal.evalNote||'').trim()||'(none)'));
+    L.push('');
+  });
+  return { text:L.join('\n'), count:list.length };
+}
+
+function openExportDialog(){
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,.6);display:flex;align-items:flex-start;justify-content:center;padding:20px;overflow:auto;';
+  const box = document.createElement('div'); box.className='panel'; box.style.cssText='max-width:460px;width:100%;margin-top:40px;';
+  box.innerHTML = '<div class="panel-label">Texts for AI</div><div class="panel-sub">Pick which trades and which texts go into the file. It is copied to the clipboard and downloaded.</div>';
+  const mkGroup = (title, items, store)=>{
+    box.appendChild(Object.assign(document.createElement('div'),{className:'sub-label',textContent:title}));
+    const row = document.createElement('div'); row.className='opt-row';
+    items.forEach(([k,label])=>{
+      const chip = document.createElement('div'); chip.className='opt'+(store[k]?' selected':''); chip.textContent=label;
+      chip.addEventListener('click', ()=>{ store[k]=!store[k]; chip.classList.toggle('selected', !!store[k]); upd(); });
+      row.appendChild(chip);
+    });
+    box.appendChild(row);
+  };
+  mkGroup('Which trades?', EXPORT_OUTCOMES, exportSel.outcomes);
+  mkGroup('Which texts?', EXPORT_FIELDS, exportSel.fields);
+  const info = document.createElement('div'); info.className='panel-sub'; info.style.marginTop='14px';
+  box.appendChild(info);
+  const go = document.createElement('button'); go.className='btn primary'; go.style.marginTop='12px'; go.textContent='Copy + download (.md)';
+  const cancel = document.createElement('button'); cancel.className='btn'; cancel.style.cssText='margin-top:12px;margin-left:10px;'; cancel.textContent='Close';
+  function upd(){ const n = buildTradeTexts().count; info.textContent = n+' trade'+(n===1?'':'s')+' selected'; go.disabled = !n; }
+  go.addEventListener('click', ()=>{
+    const { text, count } = buildTradeTexts();
+    try{ navigator.clipboard && navigator.clipboard.writeText(text); }catch(e){}
+    try{
+      const blob = new Blob([text], {type:'text/markdown'});
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'trades-for-ai.md';
+      document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    }catch(e){}
+    showNotice(count+' trades exported — copied to clipboard and downloaded.');
+    ov.remove();
+  });
+  cancel.addEventListener('click', ()=> ov.remove());
+  ov.addEventListener('click', e=>{ if(e.target===ov) ov.remove(); });
+  box.appendChild(go); box.appendChild(cancel);
+  ov.appendChild(box); document.body.appendChild(ov); upd();
 }
 
 function exportJournalToExcel(rows){
@@ -4284,6 +4391,13 @@ function missedCardEl(m){
 
 document.getElementById('missedNavBtn').addEventListener('click', ()=> openMissed());
 document.getElementById('recoverBtn').addEventListener('click', ()=> openRecover());
+const BRIEFING_TEXT = "# Briefing: Trade Journey (Trading-Tool.html)\n\nIch (Jonasi) bin Coding-Anf\u00e4nger, antworte bitte auf Deutsch, Schritt f\u00fcr Schritt und kurz. Ich entwickle mein pers\u00f6nliches Trading-Journal \"Trade Journey\" iterativ mit dir.\n\n## Was das Tool ist\n- Eine einzige Datei `Trading-Tool.html` (HTML + CSS + ein gro\u00dfes inline `<script>`), gehostet auf GitHub Pages, Daten in Firebase Firestore (Collection `kv`, Login n\u00f6tig). Ich lade die aktuelle Datei zu Beginn des Chats hoch.\n- Ein Trade durchl\u00e4uft: Check \u2192 Plan \u2192 Active \u2192 Closed \u2192 Journal (Stages `checking/planned/active/closed`). Geschlossene, im Journal geloggte Trades erscheinen nur im Review Journal.\n- Pro Trade ein Dokument `trade:<id>`; Missed Entries separat als `missed:<id>`; Papierkorb `trash:<id>`.\n- Wichtige Teile: Check-Stage (Level & Target, Planned Entry Limit/Price Action), Plan (Entry/Stop/Target, Entry Trigger, PA-Double-Check, FTAs), Management-Log (Add / Adjust Stop / Cut Trade), Journal-Stage (Outcome, R, Exit price, Evaluation), Review Journal, Stats, Missed Entries.\n- Listen im Code: `ASSET_LIST`, `TRIGGERS` (Entry Trigger), `MGMT_REASONS`, `PATTERNS_BY_DIR`.\n\n## Wie du arbeiten sollst\n1. Edit an der Datei machen, dann `node --check` auf den extrahierten Script-Block, und wenn m\u00f6glich eine jsdom-Simulation des ge\u00e4nderten Ablaufs.\n2. Danach nur `Trading-Tool.html` liefern (keine Blank-Version mehr, au\u00dfer ich frage ausdr\u00fccklich danach).\n3. Kurz auf Deutsch erkl\u00e4ren, was sich ge\u00e4ndert hat und was ich testen soll. Keine langen Recaps.\n4. Nicht raten: bei Unklarheiten lieber kurz nachfragen, bei klaren W\u00fcnschen direkt umsetzen.\n5. Win-Rate = Wins / (Wins + Losses), Breakevens werden herausgerechnet.\n\n## Aktuelle Aufgabe\n(hier eintragen)\n";
+document.getElementById('briefingBtn').addEventListener('click', ()=>{
+  let ok = false;
+  try{ navigator.clipboard.writeText(BRIEFING_TEXT); ok = true; }catch(e){}
+  if(!ok){ try{ const ta=document.createElement('textarea'); ta.value=BRIEFING_TEXT; document.body.appendChild(ta); ta.select(); ok=document.execCommand('copy'); ta.remove(); }catch(e){} }
+  showNotice(ok ? 'Briefing copied — paste it into a new Claude chat together with this file.' : 'Could not copy automatically.');
+});
 document.getElementById('missedBackBtn').addEventListener('click', backToDashboard);
 
 renderDashboard();
