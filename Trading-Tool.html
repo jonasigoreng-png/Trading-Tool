@@ -1690,6 +1690,9 @@ function renderJourneyInner(){
    A+ level for limit orders, max 2 trades a day, no re-entry into the
    same idea. Used by the Check verdict AND shown again in the Plan.
 --------------------------------------------------------------------- */
+/* bias is stored as 'weekly' | 'daily' | 'weekly+daily' | 'none' | null */
+function biasSet(b){ return b ? String(b).split('+') : []; }
+function biasLabel(b){ return biasSet(b).map(x=>({weekly:'Weekly',daily:'Daily',none:'None'})[x]||x).join(' + '); }
 const LIMIT_V = 'Limit order at level';
 const DAY_MAX_LOSS_R = 2;   /* never more than −2R on one day — counting realized R, live risk and the new trade */
 function isSameDay(ms, ref){
@@ -1710,7 +1713,10 @@ function todayInfo(t){
   const now = Date.now();
   /* trades you hid with "Hide forever" are left out of the day math as well */
   const others = trades.filter(x=> x.id!==t.id && !x.hideFromOthers);
-  const closedToday = others.filter(x=> x.stage==='closed' && isSameDay(x.closeData && x.closeData.closedAtMs, now));
+  /* a trade belongs to the day it was ENTERED — so an old trade you only close / log today
+     (exit time defaults to "now") is NOT counted as today's loss */
+  const dayOf = x=> x.activeAt || x.createdAt || (x.closeData && x.closeData.closedAtMs);
+  const closedToday = others.filter(x=> x.stage==='closed' && isSameDay(dayOf(x), now));
   const realized = closedToday.reduce((a,x)=>{
     const r = numOf(x.closeData && x.closeData.rMultiple);
     return a + (r!=null ? r : (outcomeOf(x)==='loss' ? -1 : 0));
@@ -1721,7 +1727,8 @@ function todayInfo(t){
   const sameIdea = closedToday.some(x=> outcomeOf(x)==='loss' && x.asset===t.asset && x.dir===t.dir)
     || (missedEntries||[]).some(m=> isSameDay(m.createdAt, now) && m.asset===t.asset && m.dir===t.dir);
   const worst = realized - liveRisk - 1;
-  return { realized, liveRisk, liveCount: live.length, closedCount: closedToday.length, losses, sameIdea, worst };
+  const closedNames = closedToday.map(x=> x.asset).join(', ');
+  return { realized, liveRisk, liveCount: live.length, closedCount: closedToday.length, closedNames, losses, sameIdea, worst };
 }
 function aPlusOk(c){ return !!(c && c.aplusExtreme && c.aplusEdge && c.naked==='yes'); }
 function plansLimit(t){
@@ -1739,7 +1746,7 @@ function ruleFlags(t){
   if(stageIndex(t.stage) < stageIndex('active')){
     const d = todayInfo(t);
     const parts = [];
-    if(d.closedCount) parts.push('closed '+fmtR1(d.realized));
+    if(d.closedCount) parts.push('closed '+fmtR1(d.realized)+' — '+d.closedNames);
     if(d.liveCount) parts.push('live '+(d.liveRisk>0.05 ? '−'+d.liveRisk.toFixed(1)+'R' : '0R (stop at entry)'));
     parts.push('this −1R');
     const sum = parts.join(' · ');
@@ -2012,7 +2019,7 @@ function renderCheckStage(t){
   wrap.appendChild(Object.assign(document.createElement('div'),{className:'section-div',textContent: noBias ? 'Grade the H1 Level' : 'Grade the Level'}));
   collSection('playbook', 'Level & Target', sumParts.join(' · ') || 'click to open', body=>{
     /* 1 — target timeframe (only asked without a bias; with a Weekly/Daily bias the target follows it) */
-    const biasName = t.bias==='weekly' ? 'Weekly' : (t.bias==='daily' ? 'Daily' : null);
+    const biasName = (t.bias && t.bias!=='none') ? biasLabel(t.bias) : null;
     let b2;
     if(!biasName){
       b2 = qBlock('Target timeframe?', ['No bias → H1 target','Pre-empting → bias TF'], body);
@@ -2262,7 +2269,24 @@ function renderCheckStage(t){
 
   const biasGroup = subGroup(headPanel, 'Bias', true);
   const biasRow = document.createElement('div');
-  choiceRow(biasRow, [{v:'weekly',label:'Weekly'},{v:'daily',label:'Daily'},{v:'none',label:'None of them'}], t.bias, v=>{ t.bias=v; persist(); }, false);
+  /* Weekly and Daily can be combined (stored as 'weekly+daily'); "None of them" stands alone */
+  const bset = biasSet(t.bias);
+  biasRow.className = 'opt-row';
+  [['weekly','Weekly'],['daily','Daily'],['none','None of them']].forEach(([v,label])=>{
+    const chip = document.createElement('div');
+    chip.className = 'opt' + (bset.includes(v) ? ' selected' : '');
+    chip.textContent = label;
+    chip.addEventListener('click', ()=>{
+      let next = biasSet(t.bias).filter(x=>x!=='none');
+      if(v==='none') next = bset.includes('none') ? [] : ['none'];
+      else if(next.includes(v)) next = next.filter(x=>x!==v);
+      else next.push(v);
+      t.bias = next.length ? ['weekly','daily','none'].filter(x=>next.includes(x)).join('+') : null;
+      persist(); renderJourney();
+    });
+    biasRow.appendChild(chip);
+  });
+  biasGroup.appendChild(Object.assign(document.createElement('div'),{className:'panel-sub',style:'margin:-4px 0 10px;',textContent:'Weekly and Daily can be combined.'}));
   biasGroup.appendChild(biasRow);
 
   const patGroup = noBias ? document.createElement('div') : subGroup(headPanel, 'Setup / Pattern', true);
@@ -3334,7 +3358,7 @@ function buildTradeTexts(){
       if(/\d/.test(String(d.rMultiple||''))) meta.push('R '+d.rMultiple);
       if(outcomeOf(t)==='loss' && d.unrealizedR) meta.push('was +'+String(d.unrealizedR).replace(/^\+/,'')+'R in profit before');
       if(d.stopUsedPct) meta.push('stop used '+d.stopUsedPct);
-      if(t.bias) meta.push('bias '+t.bias);
+      if(t.bias) meta.push('bias '+biasLabel(t.bias));
       if(p.entryPA) meta.push('trigger '+p.entryPA);
       if(c.entryMode) meta.push('planned entry '+(c.entryMode==='pa'?'price action':'limit order'));
       if(meta.length) L.push(meta.join(' · '));
