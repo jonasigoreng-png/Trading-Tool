@@ -242,6 +242,23 @@ h1,h2,h3{ font-family:var(--mono); letter-spacing:-0.01em; margin:0; }
 .rr-tile{ display:inline-flex; align-items:baseline; gap:8px; font-family:var(--mono); padding:8px 12px; border-radius:6px; background:var(--panel-raised); border:1px solid var(--line); }
 .rr-tile b{ font-size:18px; }
 .hint-pill{ display:inline-block; font-family:var(--mono); font-size:11.5px; color:var(--accent); background:var(--accent-dim); border-radius:12px; padding:4px 10px; }
+
+/* "Before you trade" — calm reminder card at the top of the Check */
+.mantra{ position:relative; background:linear-gradient(135deg, #191b2b 0%, var(--panel) 60%); border:1px solid #2e2f4a; border-radius:10px; padding:18px 20px; margin-bottom:14px; overflow:hidden; }
+.mantra::before{ content:''; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--select); }
+.mantra-head{ display:flex; align-items:center; justify-content:space-between; gap:10px; cursor:pointer; user-select:none; }
+.mantra-title{ font-family:var(--mono); font-size:12px; font-weight:700; letter-spacing:.12em; text-transform:uppercase; color:var(--select); }
+.mantra-toggle{ font-family:var(--mono); font-size:12px; color:var(--ink-faint); }
+.mantra-stats{ display:flex; gap:10px; flex-wrap:wrap; margin:14px 0 10px; }
+.mantra-stat{ font-family:var(--mono); font-size:12px; color:var(--ink-dim); background:var(--panel-raised); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+.mantra-stat b{ font-size:14px; margin-left:4px; }
+.mantra-lead{ font-size:14px; line-height:1.55; color:var(--ink); margin:0 0 14px; font-style:italic; }
+.mantra-list{ list-style:none; margin:0 0 14px; padding:0; display:flex; flex-direction:column; gap:8px; }
+.mantra-list li{ font-size:13.5px; line-height:1.45; color:var(--ink-dim); padding-left:16px; position:relative; }
+.mantra-list li::before{ content:''; position:absolute; left:2px; top:7px; width:5px; height:5px; border-radius:50%; background:var(--select); }
+.mantra-list li b{ color:var(--ink); font-weight:600; }
+.mantra-foot{ border-top:1px solid var(--line-soft); padding-top:12px; font-size:13px; line-height:1.6; color:var(--ink-dim); }
+.mantra-foot .sign{ display:block; margin-top:4px; font-family:var(--mono); font-size:12.5px; color:var(--select); }
 .opt-row{ display:flex; gap:10px; flex-wrap:wrap; row-gap:12px; }
 .opt{
   font-family:var(--mono); font-size:12px; padding:8px 13px; border:1px solid var(--line);
@@ -1790,6 +1807,43 @@ function verdictStripEl(cls, text, reasons){
 }
 function sortFlags(flags){ const o={nogo:0,wait:1,info:2}; return [...flags].sort((a,b)=>o[a.lvl]-o[b.lvl]); }
 
+/* ---------------------------------------------------------------------
+   "Before you trade" card at the top of the Check. Edit the text here.
+   Collapsed/open state is remembered on this device.
+--------------------------------------------------------------------- */
+const MANTRA = {
+  title: 'Before you trade',
+  stats: [ ['Oct + Nov', '+8.4R', 'go'], ['First 3 days of December', '−6R', 'wait'] ],
+  lead: 'The difference wasn’t skill, it was the moments you stopped following your plan.',
+  rules: [
+    ['Lost a trade?', 'That idea is done for today. No “better level”.'],
+    ['Down?', 'Same size. Always.'],
+    ['Candle not closed?', 'Then it’s not a signal yet.'],
+    ['Missed one?', 'Missing a trade costs nothing. Chasing it does.'],
+    ['“Good enough” level?', 'Wait for the best one, or wait for PA.']
+  ],
+  foot: ['Max 2 trades. No news trades. If it feels urgent, step back.', 'Boring trades are the ones that pay.'],
+  sign: 'Bueno, onto the next one.'
+};
+function mantraCardEl(){
+  let open = true;
+  try{ open = localStorage.getItem('tj:mantraOpen') !== '0'; }catch(e){}
+  const card = document.createElement('div'); card.className = 'mantra';
+  const head = document.createElement('div'); head.className = 'mantra-head';
+  head.innerHTML = '<span class="mantra-title">'+escapeHtml(MANTRA.title)+'</span><span class="mantra-toggle">'+(open?'hide ▴':'show ▾')+'</span>';
+  head.addEventListener('click', ()=>{ try{ localStorage.setItem('tj:mantraOpen', open?'0':'1'); }catch(e){} renderJourney(); });
+  card.appendChild(head);
+  if(!open) return card;
+  const body = document.createElement('div');
+  body.innerHTML =
+    '<div class="mantra-stats">'+MANTRA.stats.map(([k,v,c])=>'<span class="mantra-stat">'+escapeHtml(k)+':<b style="color:var(--'+c+');">'+escapeHtml(v)+'</b></span>').join('')+'</div>'
+    + '<p class="mantra-lead">'+escapeHtml(MANTRA.lead)+'</p>'
+    + '<ul class="mantra-list">'+MANTRA.rules.map(([q,a])=>'<li><b>'+escapeHtml(q)+'</b> '+escapeHtml(a)+'</li>').join('')+'</ul>'
+    + '<div class="mantra-foot">'+MANTRA.foot.map(escapeHtml).join('<br>')+'<span class="sign">'+escapeHtml(MANTRA.sign)+'</span></div>';
+  card.appendChild(body);
+  return card;
+}
+
 let checkSecOpen = {};
 function renderCheckStage(t){
   const wrap = document.createElement('div');
@@ -2242,6 +2296,7 @@ function renderCheckStage(t){
 
   /* order: verdict on top (sticks while you scroll) → other trades → asset/direction → checklist */
   const outer = document.createElement('div');
+  outer.appendChild(mantraCardEl());
   if(unsetBias){
     const rf = ruleFlags(t);
     if(rf.length){ const lv2 = rf.map(f=>f.lvl); const cls = lv2.includes('nogo')?'nogo':(lv2.includes('wait')?'wait':'go'); outer.appendChild(verdictStripEl(cls, cls==='nogo'?'Skip this one':(cls==='wait'?'Worth a second look':'Heads-up'), sortFlags(rf))); }
