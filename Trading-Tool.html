@@ -298,6 +298,7 @@ html{ -webkit-text-size-adjust:100%; }
 .verdict-strip.go{ background:var(--go-dim); color:var(--go); border-color:#1f5c3f; }
 .verdict-strip.wait{ background:var(--wait-dim); color:var(--wait); border-color:#5c4a1f; }
 .verdict-strip.nogo{ background:var(--nogo-dim); color:var(--nogo); border-color:#5c2525; }
+.verdict-strip.note{ background:var(--select-dim); color:var(--select); border-color:#3a3870; }
 .verdict-dot{ width:7px; height:7px; border-radius:50%; background:currentColor; flex-shrink:0; }
 
 .actions{ display:flex; gap:10px; margin-top:4px; flex-wrap:wrap; }
@@ -1793,7 +1794,7 @@ function ruleFlags(t){
   if(t.bias==='none') out.push({ lvl:'nogo', msg:'No bias → no trade' });
   if(t.bias!=='none' && c.biasOk==='no') out.push({ lvl:'nogo', msg:'Against your bias' });
   if(c.news==='yes') out.push({ lvl:'nogo', msg:'News within 3h → no new orders' });
-  if(plansLimit(t) && !aPlusOk(c)) out.push({ lvl:'wait', msg:'Not A+ → no limit, wait for PA (H1 close)' });
+  if(plansLimit(t) && !aPlusOk(c)) out.push({ lvl:'note', msg:'Limit only at an A+ level — otherwise enter on PA (H1 close)' });
   /* day rules only matter for a trade you haven't entered yet */
   if(stageIndex(t.stage) < stageIndex('active')){
     const d = todayInfo(t);
@@ -1804,8 +1805,7 @@ function ruleFlags(t){
     const sum = parts.join(' · ');
     if(d.worst < -DAY_MAX_LOSS_R - 1e-9) out.push({ lvl:'nogo', msg:'2R day limit: worst case '+fmtR1(d.worst)+' ('+sum+')' });
     else if(d.closedCount || d.liveCount) out.push({ lvl:'info', msg:'2R day limit ✓ worst case '+fmtR1(d.worst)+' ('+sum+')' });
-    if(d.losses>=1 && plansLimit(t)) out.push({ lvl:'nogo', msg:'Loss today → PA trigger only, no limit' });
-    else if(d.losses>=1) out.push({ lvl:'info', msg:'Loss today → PA trigger only' });
+    if(d.losses>=1) out.push({ lvl:'note', msg:'Loss today → next entry on a PA trigger'+(plansLimit(t)?', not a limit':'') });
     if(d.sameIdea) out.push({ lvl:'nogo', msg:'Same idea stopped/missed today → no re-entry' });
     /* Day Plan: only assets on today's list get traded */
     const tp = todaysPlan();
@@ -1869,11 +1869,11 @@ function verdictStripEl(cls, text, reasons){
   strip.className = 'verdict-strip sticky ' + cls;
   strip.style.alignItems = reasons.length ? 'flex-start' : 'center';
   strip.innerHTML = '<span class="verdict-dot"'+(reasons.length?' style="margin-top:6px;"':'')+'></span><div><div style="font-weight:700;font-size:14px;">'+escapeHtml(text)+'</div>'
-    + (reasons.length ? '<div style="font-size:12px;line-height:1.6;margin-top:4px;">'+reasons.map(r=>({nogo:'✕',wait:'◐',info:'ℹ'})[r.lvl]+'&nbsp; '+escapeHtml(r.msg)).join('<br>')+'</div>' : '')
+    + (reasons.length ? '<div style="font-size:12px;line-height:1.6;margin-top:4px;">'+reasons.map(r=> r.lvl==='note' ? '<span style="color:var(--select);">→&nbsp; '+escapeHtml(r.msg)+'</span>' : ({nogo:'✕',wait:'◐',info:'ℹ'})[r.lvl]+'&nbsp; '+escapeHtml(r.msg)).join('<br>')+'</div>' : '')
     + '</div>';
   return strip;
 }
-function sortFlags(flags){ const o={nogo:0,wait:1,info:2}; return [...flags].sort((a,b)=>o[a.lvl]-o[b.lvl]); }
+function sortFlags(flags){ const o={nogo:0,wait:1,note:2,info:3}; return [...flags].sort((a,b)=>o[a.lvl]-o[b.lvl]); }
 
 /* ---------------------------------------------------------------------
    "Before you trade" card at the top of the Check. Edit the text here.
@@ -2174,7 +2174,7 @@ function renderCheckStage(t){
       apRow.appendChild(chip);
     });
     b2.appendChild(apRow);
-    resultLine(b2, aPlusOk(c), 'A+ ✓ — limit order OK', 'Not A+ → enter on PA (H1 close)');
+    resultLine(b2, aPlusOk(c), 'A+ ✓ — limit order OK', 'Not A+ → enter on PA (H1 close)', 'select');
 
     /* 4 — room, stop, R:R as three compact rows. Stop first, then R:R. */
     b2 = qBlock('Room · Stop · R:R', null, body);
@@ -2379,7 +2379,7 @@ function renderCheckStage(t){
   if(c.entryMode==='limit' || plansLimit(t)){
     const ok = aPlusOk(c);
     emGroup.appendChild(Object.assign(document.createElement('div'),{style:'margin-top:10px;',
-      innerHTML:'<span class="hint-pill" style="color:var(--'+(ok?'go':'wait')+');background:var(--'+(ok?'go':'wait')+'-dim);">'+(ok?'A+ level ✓':'Only at an A+ level — tick it under Level &amp; Target')+'</span>'}));
+      innerHTML:'<span class="hint-pill" style="color:var(--'+(ok?'go':'select')+');background:var(--'+(ok?'go':'select')+'-dim);">'+(ok?'A+ level ✓':'Only at an A+ level — tick it under Level &amp; Target')+'</span>'}));
   }
 
   /* order: verdict on top (sticks while you scroll) → other trades → asset/direction → checklist */
@@ -2387,7 +2387,7 @@ function renderCheckStage(t){
   outer.appendChild(mantraCardEl());
   if(unsetBias){
     const rf = ruleFlags(t);
-    if(rf.length){ const lv2 = rf.map(f=>f.lvl); const cls = lv2.includes('nogo')?'nogo':(lv2.includes('wait')?'wait':'go'); outer.appendChild(verdictStripEl(cls, cls==='nogo'?'Skip this one':(cls==='wait'?'Worth a second look':'Heads-up'), sortFlags(rf))); }
+    if(rf.length){ const lv2 = rf.map(f=>f.lvl); const cls = lv2.includes('nogo')?'nogo':(lv2.includes('wait')?'wait':'note'); outer.appendChild(verdictStripEl(cls, cls==='nogo'?'Skip this one':(cls==='wait'?'Worth a second look':'Heads-up'), sortFlags(rf))); }
   }else{
     outer.appendChild(strip);
   }
@@ -2417,7 +2417,7 @@ function renderPlanStage(t){
   const pf = ruleFlags(t);
   if(pf.length){
     const lv = pf.map(f=>f.lvl);
-    const cls = lv.includes('nogo') ? 'nogo' : (lv.includes('wait') ? 'wait' : 'go');
+    const cls = lv.includes('nogo') ? 'nogo' : (lv.includes('wait') ? 'wait' : 'note');
     outer.appendChild(verdictStripEl(cls, cls==='nogo' ? 'Your rules say: no trade' : (cls==='wait' ? 'Your rules say: wait' : 'Heads-up'), sortFlags(pf)));
   }
   const otp = otherTradesPanel(t); if(otp) outer.appendChild(otp);
@@ -2486,7 +2486,7 @@ function renderPlanStage(t){
   const sel = TRIGGERS.find(o=>o.v===t.plan.entryPA);
   if(sel && sel.hint){
     const isLim = sel.v===LIMIT_V, ok = !isLim || aPlusOk(t.check);
-    const col = isLim ? (ok?'go':'wait') : 'accent';
+    const col = isLim ? (ok?'go':'select') : 'accent';
     trigWrap.appendChild(Object.assign(document.createElement('div'),{style:'margin-top:10px;',
       innerHTML:'<span class="hint-pill" style="color:var(--'+(col==='accent'?'accent':col)+');background:var(--'+(col==='accent'?'accent':col)+'-dim);">'+escapeHtml(isLim ? (ok?'A+ level ✓':'Not A+ → no limit') : sel.hint)+'</span>'}));
   }
